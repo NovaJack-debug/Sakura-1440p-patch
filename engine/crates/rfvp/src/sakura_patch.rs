@@ -1,0 +1,301 @@
+//! Sakura 1440p launcher. Original files are read in place and each edition owns its saves.
+
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::{bail, ensure, Context, Result};
+use flate2::{bufread::ZlibDecoder, Crc};
+
+use crate::app::AppBuilder;
+use crate::host_api::std_fs::StdDir;
+use crate::script::parser::{Nls, Parser, Syscall};
+use crate::subsystem::resources::vfs::Vfs;
+use crate::utils::file::{set_base_path, set_hcb_root_path};
+
+#[path = "sakura_jump_delta.rs"]
+mod jump_delta;
+
+const ORIGINAL_CODE_END: usize = 0x4c4e4e;
+const ORIGINAL_LENGTH: usize = 5_002_852;
+const WARNING_LENGTH: usize = 40;
+const CAMERA_STEP: u32 = ORIGINAL_CODE_END as u32;
+const CAMERA_RESET: u32 = CAMERA_STEP + 0x24;
+const CAMERA_AUTO: u32 = CAMERA_STEP + 0x48;
+const CAMERA_ROUTINES: &[u8] = &[
+    // Camera step, without the previous image.
+    0x01, 0x0d, 0x00, 0x10, 0xf2, 0x10, 0xf3, 0x10, 0xf4, 0x10, 0xf5, 0x10, 0xf6,
+    0x10, 0xf7, 0x10, 0xf8, 0x10, 0xf9, 0x10, 0xfa, 0x10, 0xfb, 0x10, 0xfc, 0x10,
+    0xfd, 0x0c, 0x00, 0x02, 0xfc, 0x19, 0x05, 0x00, 0x04, 0x04,
+    // Camera reset, without the previous image.
+    0x01, 0x0c, 0x00, 0x10, 0xf3, 0x10, 0xf4, 0x10, 0xf5, 0x10, 0xf6, 0x10, 0xf7,
+    0x10, 0xf8, 0x10, 0xf9, 0x10, 0xfa, 0x10, 0xfb, 0x10, 0xfc, 0x10, 0xfd, 0x10,
+    0xfe, 0x0c, 0x00, 0x02, 0xfc, 0x19, 0x05, 0x00, 0x04, 0x04,
+    // Only keep the previous image for pans at the same depth.
+    0x01, 0x02, 0x00, 0x10, 0xfd, 0x08, 0x23, 0x10, 0xfd, 0x0f, 0xa6, 0x00, 0x23,
+    0x20, 0x07, 0xb0, 0x4e, 0x4c, 0x00, 0x0c, 0x00, 0x06, 0xb2, 0x4e, 0x4c, 0x00,
+    0x0c, 0x01, 0x08, 0x02, 0x11, 0x7f, 0x03, 0x00, 0x04, 0x04,
+];
+
+#[derive(Clone, Copy)]
+enum Edition {
+    Japanese,
+    Chinese,
+}
+
+pub struct SakuraPatch {
+    edition: Edition,
+    root: PathBuf,
+    data: PathBuf,
+}
+
+impl SakuraPatch {
+    pub fn detect(project_dir: Option<&str>) -> Result<Option<Self>> {
+        let exe = std::env::current_exe()?;
+        let edition = match exe.file_stem().and_then(|name| name.to_str()) {
+            Some(name) if name.eq_ignore_ascii_case("Sakura1440-JP") => Edition::Japanese,
+            Some(name) if name.eq_ignore_ascii_case("Sakura1440-CN") => Edition::Chinese,
+            _ => return Ok(None),
+        };
+        let exe_dir = exe.parent().context("无法定位补丁目录")?;
+        let root = if let Some(path) = project_dir {
+            PathBuf::from(path)
+        } else {
+            exe_dir
+                .ancestors()
+                .take(3)
+                .find(|dir| dir.join("Sakura.hcb").is_file())
+                .context("找不到 Sakura.hcb。请把解压后的补丁文件夹放进游戏目录。")?
+                .to_path_buf()
+        };
+        let data = exe_dir.join(match edition {
+            Edition::Japanese => "Japanese",
+            Edition::Chinese => "Chinese",
+        });
+        Ok(Some(Self { edition, root, data }))
+    }
+
+    pub fn load_script(&self) -> Result<Parser> {
+        let original = self.original_script()?;
+        let mut script = apply_camera_fix(&original)?;
+        let translations = if matches!(self.edition, Edition::Chinese) {
+            let dictionary = verified_file(&self.root, "patch.dat", 1_337_320, 0x833013c8)?;
+            let translations = chinese_strings(&dictionary, &original)?;
+            add_localized_warning(&mut script);
+            Some(Arc::new(translations))
+        } else {
+            let end = ORIGINAL_CODE_END + CAMERA_ROUTINES.len();
+            script.splice(end..end, [0; WARNING_LENGTH]);
+            None
+        };
+        apply_text_jump(&mut script);
+        // Change only the font picker calls, keeping every script address stable.
+        let font_labels: [(u16, &str, &[usize]); 2] = [
+            (0x8000, "SakuraCurrentFontLabel", &[0x923c2, 0x9477d]),
+            (0x8001, "SakuraFontChoiceLabel", &[0x9543e]),
+        ];
+        if translations.is_some() {
+            for (id, _, sites) in font_labels {
+                for &site in sites {
+                    ensure!(script[site..site + 3] == [0x03, 0x7b, 0], "字体选择脚本不匹配");
+                    script[site + 1..site + 3].copy_from_slice(&id.to_le_bytes());
+                }
+            }
+        }
+        let base = self.root.to_str().context("无法打开游戏目录")?;
+        set_base_path(base);
+        set_hcb_root_path(base);
+        let mut parser = Parser::from_bytes(script, Nls::ShiftJIS)?;
+        if translations.is_some() {
+            for (id, name, _) in font_labels {
+                ensure!(
+                    parser.syscalls.insert(id.into(), Syscall { args: 2, name: name.into() }).is_none(),
+                    "字体选择指令冲突"
+                );
+            }
+        }
+        parser.translated_strings = translations;
+        Ok(parser)
+    }
+
+    fn original_script(&self) -> Result<Vec<u8>> {
+        let path = self.root.join("Sakura.hcb");
+        let mut bytes = Vec::new();
+        File::open(&path)
+            .with_context(|| format!("找不到 {}", path.display()))?
+            .take(jump_delta::NATIVE_LENGTH as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() == jump_delta::NATIVE_LENGTH && crc32(&bytes) == jump_delta::NATIVE_CRC32 {
+            // Normalize this exact upstream build before applying the relocated copy.
+            bytes.drain(ORIGINAL_CODE_END..jump_delta::NATIVE_CODE_END);
+            bytes[..4].copy_from_slice(&(ORIGINAL_CODE_END as u32).to_le_bytes());
+            for (offset, original) in jump_delta::ORIGINAL_EDITS {
+                bytes[*offset..*offset + original.len()].copy_from_slice(original);
+            }
+        }
+        ensure!(
+            bytes.len() == ORIGINAL_LENGTH && crc32(&bytes) == 0x9974eff7,
+            "Sakura.hcb 版本不匹配。请使用已验证的原版脚本或 fvp-text-jump 1.05 的樱花萌放脚本。"
+        );
+        Ok(bytes)
+    }
+
+    pub fn configure(&self, app: AppBuilder) -> Result<AppBuilder> {
+        let storage = Arc::new(StdDir::new(&self.root));
+        let mut vfs = Vfs::from_dir_ignoring_pack(Nls::ShiftJIS, storage, Some("patch.bin"))?;
+        for name in [
+            "bgm", "graph", "graph_bg", "graph_bs", "graph_sd", "graph_vis", "graph_vish",
+            "se", "se_env", "se_sys", "voice",
+        ] {
+            ensure!(vfs.files.contains_key(name), "缺少或无法读取游戏资源 {name}.bin");
+        }
+
+        let (font, save_nls) = if matches!(self.edition, Edition::Chinese) {
+            let patch_pack = verified_file(&self.root, "patch.bin", 31_634_830, 0x100e3cd1)?;
+            vfs.add_pack_bytes("patch", patch_pack)?;
+            let assets = &vfs.files["patch"].entries;
+            ensure!(assets.len() == 71, "汉化图片索引不完整");
+            let aliases: Vec<_> = assets
+                .keys()
+                .map(|name| {
+                    let folder = if name.starts_with("ETC_") { "graph_vis" } else { "graph" };
+                    (format!("{folder}/{name}"), format!("patch/{name}"))
+                })
+                .collect();
+            for (path, source) in aliases {
+                vfs.alias_pack_entry(&path, &source);
+            }
+            let font = self.root.join("subtitle/fonts/HanaMinA.ttf");
+            (Some(font), Nls::UTF8)
+        } else {
+            (None, Nls::ShiftJIS)
+        };
+        fs::create_dir_all(&self.data)
+            .with_context(|| format!("无法创建存档目录 {}", self.data.display()))?;
+        Ok(app.with_patch_files(vfs, Arc::new(StdDir::new(&self.data)), save_nls, font))
+    }
+}
+
+fn verified_file(root: &Path, name: &str, size: usize, checksum: u32) -> Result<Vec<u8>> {
+    let path = root.join(name);
+    let input = File::open(&path).with_context(|| format!("找不到 {}", path.display()))?;
+    let mut bytes = Vec::new();
+    input.take(size as u64 + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() == size && crc32(&bytes) == checksum,
+        "{name} 版本不匹配。本补丁适用于已验证的日文原版脚本及 v0.1.8+HS 汉化文件。"
+    );
+    Ok(bytes)
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = Crc::new();
+    crc.update(bytes);
+    crc.sum()
+}
+
+fn apply_camera_fix(original: &[u8]) -> Result<Vec<u8>> {
+    let mut script = Vec::with_capacity(original.len() + CAMERA_ROUTINES.len());
+    script.extend_from_slice(&original[..ORIGINAL_CODE_END]);
+    script.extend_from_slice(CAMERA_ROUTINES);
+    script.extend_from_slice(&original[ORIGINAL_CODE_END..]);
+    script[..4].copy_from_slice(&((ORIGINAL_CODE_END + CAMERA_ROUTINES.len()) as u32).to_le_bytes());
+
+    for offset in [0x48dda, 0x48e82, 0x4e537, 0x4e5d7] {
+        script[offset..offset + 4].copy_from_slice(&CAMERA_STEP.to_le_bytes());
+    }
+    for offset in [0x4907b, 0x4e7c0] {
+        script[offset..offset + 4].copy_from_slice(&CAMERA_RESET.to_le_bytes());
+    }
+    script[0x51d72..0x51d74].copy_from_slice(&[0x10, 0xf4]);
+    script[0x51d76..0x51d7a].copy_from_slice(&CAMERA_AUTO.to_le_bytes());
+    ensure!(crc32(&script) == 0x4089d1b8, "缩放修复校验失败");
+    Ok(script)
+}
+
+fn apply_text_jump(script: &mut Vec<u8>) {
+    let end = ORIGINAL_CODE_END + CAMERA_ROUTINES.len() + WARNING_LENGTH;
+    for (offset, replacement) in jump_delta::EDITS {
+        script[*offset..*offset + replacement.len()].copy_from_slice(replacement);
+    }
+    script.splice(end..end, jump_delta::EXTRA.iter().copied());
+    script[..4].copy_from_slice(&((end + jump_delta::EXTRA.len()) as u32).to_le_bytes());
+}
+
+fn chinese_strings(dictionary: &[u8], original: &[u8]) -> Result<HashMap<usize, String>> {
+    const EXPANDED_SIZE: usize = 2_551_376;
+    const COUNT: usize = 57_053;
+    let mut bytes = Vec::with_capacity(EXPANDED_SIZE);
+    let mut decoder = ZlibDecoder::new(&dictionary[16..]).take(EXPANDED_SIZE as u64 + 1);
+    decoder.read_to_end(&mut bytes)?;
+    let mut records = bytes.as_slice();
+    ensure!(
+        bytes.len() == EXPANDED_SIZE && read_u32(&mut records)? as usize == COUNT,
+        "汉化字典记录数量不匹配"
+    );
+    let mut translations = HashMap::with_capacity(COUNT);
+    for _ in 0..COUNT {
+        let address = read_u32(&mut records)? as usize;
+        let length = u16::from_le_bytes(take(&mut records, 2)?.try_into()?) as usize;
+        let data = take(&mut records, length)?;
+        let original_length = original.get(address.wrapping_sub(1)).copied().unwrap_or(0) as usize;
+        ensure!(
+            original.get(address.wrapping_sub(2)) == Some(&0x0e)
+                && original_length > 0
+                && address < ORIGINAL_CODE_END - original_length
+                && original[address + original_length - 1] == 0,
+            "汉化字典与脚本的文本位置不匹配（{address:#x}）"
+        );
+        let Some((&0, encoded)) = data.split_last() else {
+            bail!("汉化字典记录缺少结尾");
+        };
+        let (decoded, invalid) = encoding_rs::GBK.decode_without_bom_handling(encoded);
+        ensure!(!invalid && !decoded.contains('\0'), "汉化字典包含无效字符");
+        ensure!(
+            translations.insert(address, decoded.into_owned()).is_none(),
+            "汉化字典包含重复记录"
+        );
+    }
+    ensure!(records.is_empty(), "汉化字典包含多余数据");
+    Ok(translations)
+}
+
+fn take<'a>(bytes: &mut &'a [u8], count: usize) -> Result<&'a [u8]> {
+    let (head, tail) = bytes.split_at_checked(count).context("汉化字典数据不完整")?;
+    *bytes = tail;
+    Ok(head)
+}
+
+fn read_u32(bytes: &mut &[u8]) -> Result<u32> {
+    Ok(u32::from_le_bytes(take(bytes, 4)?.try_into()?))
+}
+
+// Preserve the translated warning screen from the v0.1.8+HS installation.
+// The call site and warning flow are documented by ShinkiEMU's fvp-sakura-cn recipe.
+fn add_localized_warning(script: &mut Vec<u8>) {
+    const SITE: usize = 0x74daa;
+    let finish = ORIGINAL_CODE_END + CAMERA_ROUTINES.len();
+    let mut tail = vec![0x02, 0x50, 0x7e, 0x03, 0x00, 0x0b, 0xfa, 0x00, 0x0e, 0x08];
+    tail.extend_from_slice(b"warning\0");
+    tail.extend_from_slice(&[
+        0x0c, 0x05, 0x08, 0x02, 0xa5, 0x73, 0x03, 0x00, 0x0b, 0xb8, 0x0b, 0x03, 0x89,
+        0x00, 0x03, 0x85, 0x00, 0x06,
+    ]);
+    tail.extend_from_slice(&((SITE + 5) as u32).to_le_bytes());
+    script[SITE] = 0x06;
+    script[SITE + 1..SITE + 5].copy_from_slice(&(finish as u32).to_le_bytes());
+    script[..4].copy_from_slice(&((finish + tail.len()) as u32).to_le_bytes());
+    script.splice(finish..finish, tail);
+}
+
+pub fn show_startup_error(error: &anyhow::Error) {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBoxW(window: isize, message: *const u16, caption: *const u16, kind: u32) -> i32;
+    }
+    let message: Vec<u16> = format!("{error:#}").encode_utf16().chain([0]).collect();
+    let caption: Vec<u16> = "Sakura 1440p".encode_utf16().chain([0]).collect();
+    unsafe { MessageBoxW(0, message.as_ptr(), caption.as_ptr(), 0x10) };
+}

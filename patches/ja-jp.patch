@@ -1,0 +1,257 @@
+--- a/crates/rfvp/src/app.rs
++++ b/crates/rfvp/src/app.rs
+@@ -2750,7 +2750,8 @@
+                 self.world.nls = nls;
+             }
+             if let Some(path) = self.patch_font {
+-                self.world.fontface_manager.load_sakura_font_choices(&path);
++                let font = self.world.fontface_manager.add_font_file(&path);
++                self.world.fontface_manager.set_forced_font(font);
+             }
+         }
+ 
+--- a/crates/rfvp/src/sakura_patch.rs
++++ b/crates/rfvp/src/sakura_patch.rs
+@@ -11,7 +11,7 @@
+ 
+ use crate::app::AppBuilder;
+ use crate::host_api::std_fs::StdDir;
+-use crate::script::parser::{Nls, Parser, Syscall};
++use crate::script::parser::{Nls, Parser};
+ use crate::subsystem::resources::vfs::Vfs;
+ use crate::utils::file::{set_base_path, set_hcb_root_path};
+ 
+@@ -91,31 +91,10 @@
+             None
+         };
+         apply_text_jump(&mut script);
+-        // Change only the font picker calls, keeping every script address stable.
+-        let font_labels: [(u16, &str, &[usize]); 2] = [
+-            (0x8000, "SakuraCurrentFontLabel", &[0x923c2, 0x9477d]),
+-            (0x8001, "SakuraFontChoiceLabel", &[0x9543e]),
+-        ];
+-        if translations.is_some() {
+-            for (id, _, sites) in font_labels {
+-                for &site in sites {
+-                    ensure!(script[site..site + 3] == [0x03, 0x7b, 0], "字体选择脚本不匹配");
+-                    script[site + 1..site + 3].copy_from_slice(&id.to_le_bytes());
+-                }
+-            }
+-        }
+         let base = self.root.to_str().context("无法打开游戏目录")?;
+         set_base_path(base);
+         set_hcb_root_path(base);
+         let mut parser = Parser::from_bytes(script, Nls::ShiftJIS)?;
+-        if translations.is_some() {
+-            for (id, name, _) in font_labels {
+-                ensure!(
+-                    parser.syscalls.insert(id.into(), Syscall { args: 2, name: name.into() }).is_none(),
+-                    "字体选择指令冲突"
+-                );
+-            }
+-        }
+         parser.translated_strings = translations;
+         Ok(parser)
+     }
+@@ -168,7 +147,7 @@
+                 vfs.alias_pack_entry(&path, &source);
+             }
+             let font = self.root.join("subtitle/fonts/HanaMinA.ttf");
+-            (Some(font), Nls::UTF8)
++            (font.is_file().then_some(font), Nls::UTF8)
+         } else {
+             (None, Nls::ShiftJIS)
+         };
+--- a/crates/rfvp/src/subsystem/components/syscalls/text.rs
++++ b/crates/rfvp/src/subsystem/components/syscalls/text.rs
+@@ -1167,26 +1167,6 @@
+ unsafe impl Send for TextPrint {}
+ unsafe impl Sync for TextPrint {}
+ 
+-#[cfg(all(windows, not(feature = "old_school")))]
+-pub struct SakuraFontLabel<const SIZE: u8>;
+-
+-#[cfg(all(windows, not(feature = "old_school")))]
+-impl<const SIZE: u8> Syscaller for SakuraFontLabel<SIZE> {
+-    fn call(&self, game_data: &mut GameData, args: &[Variant]) -> Result<Variant> {
+-        let id = get_var!(args, 0);
+-        let content = get_var!(args, 1);
+-        if let (Variant::Int(slot), Variant::String(label)) = (id, content) {
+-            if (0..32).contains(slot) && label.len() < 512 {
+-                let motion = &mut game_data.motion_manager;
+-                motion.text_manager.fit_font_label(
+-                    *slot, label, SIZE, &game_data.fontface_manager, &motion.gaiji_manager,
+-                );
+-            }
+-        }
+-        text_print(game_data, id, content)
+-    }
+-}
+-
+ pub struct TextReprint;
+ impl Syscaller for TextReprint {
+     fn call(&self, game_data: &mut GameData, _args: &[Variant]) -> Result<Variant> {
+--- a/crates/rfvp/src/subsystem/resources/save_manager.rs
++++ b/crates/rfvp/src/subsystem/resources/save_manager.rs
+@@ -785,17 +785,6 @@
+         self.current_save_slot = u32::MAX;
+     }
+ 
+-    /// A successful Sakura load replaces the prepared scene as well. The
+-    /// script can call SaveWrite again before its next SaveCreate checkpoint.
+-    #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+-    pub(crate) fn replace_prepared_after_load(&mut self, bytes: Vec<u8>) {
+-        self.consume_save_write_result();
+-        self.pending_vm_snapshot = None;
+-        self.need_save_prepare = false;
+-        self.sakura_state_for_save = None;
+-        self.local_saved_bytes = Some(bytes.into_boxed_slice());
+-    }
+-
+     /// Request a load of a save slot (deferred to the engine loop).
+     pub fn request_load(&mut self, slot: u32) {
+         self.should_load = true;
+--- a/crates/rfvp/src/subsystem/resources/text_manager.rs
++++ b/crates/rfvp/src/subsystem/resources/text_manager.rs
+@@ -784,45 +784,6 @@
+                 log::warn!("Failed to add font {}: {}", path.display(), e);
+                 None
+             }
+-        }
+-    }
+-
+-    #[cfg(all(windows, feature = "gpu-render", not(feature = "old_school")))]
+-    pub(crate) fn load_sakura_font_choices(&mut self, default_font: &Path) {
+-        let default_id = self
+-            .fonts
+-            .iter()
+-            .position(|loaded| loaded.matches_name("HanaMinA.ttf"))
+-            .map(|index| index as i32)
+-            .or_else(|| {
+-                default_font.is_file().then_some(default_font).and_then(|path| self.add_font_file(path))
+-            });
+-
+-        let dirs = system_font_dirs();
+-        // Stable order and one regular-weight face per family. A game's font/
+-        // entries and the existing HanaMinA id come before the Windows choices.
+-        for filename in ["msyh.ttc", "Deng.ttf", "simsun.ttc", "simhei.ttf", "simkai.ttf", "simfang.ttf"] {
+-            if self.fonts.iter().any(|loaded| loaded.matches_name(filename)) {
+-                continue;
+-            }
+-            if let Some(loaded) = self.system_fallback_fonts.iter().find(|f| f.matches_name(filename)) {
+-                self.fonts.push(loaded.clone());
+-            } else if let Some(path) = dirs.iter().map(|dir| dir.join(filename)).find(|p| p.is_file()) {
+-                self.add_font_file(&path);
+-            }
+-        }
+-
+-        // The earlier launcher forced HanaMinA while saves often still named
+-        // MS Gothic. Treat that old value as the default and honor explicit
+-        // choices by name when restoring a newer save.
+-        let selected = self.fonts.iter()
+-            .position(|loaded| loaded.matches_name(&self.current_font_name))
+-            .map(|index| index as i32)
+-            .or(default_id)
+-            .or_else(|| (!self.fonts.is_empty()).then_some(0));
+-        if let Some(id) = selected {
+-            self.system_fontface_id = id;
+-            self.current_font_name = self.fonts[id as usize].name.clone();
+         }
+     }
+ 
+@@ -3537,40 +3498,6 @@
+         self.items[id as usize].set_vertical_space(space);
+     }
+ 
+-    #[cfg(all(windows, not(feature = "old_school")))]
+-    pub(crate) fn fit_font_label(
+-        &mut self,
+-        id: i32,
+-        label: &str,
+-        preferred_size: u8,
+-        fonts: &FontEnumerator,
+-        gaiji: &GaijiManager,
+-    ) {
+-        let item = &mut self.items[id as usize];
+-        let available = i32::from(item.w) - i32::from(item.wrap_reserve_right)
+-            - i32::from(item.x.max(item.line_start_x)) - 2;
+-        let glyph_count = label.chars().count() as i32;
+-        if available <= 0 || glyph_count == 0 {
+-            return;
+-        }
+-
+-        let faces = fonts.get_font_fallback_set(item.text_font_idx1);
+-        for size in (8..=preferred_size).rev() {
+-            let width = item.measure_string_unit_advance(
+-                &faces, f32::from(size), gaiji, size, label,
+-                item.outline_size1, item.shadow_distance,
+-            );
+-            if width <= available || size == 8 {
+-                // Keep the original tracking where space permits. Use the same
+-                // advances as the line wrapper to keep the final glyph on screen.
+-                let spacing = ((available - width) / glyph_count).clamp(0, 5);
+-                item.set_text_size1(size);
+-                item.set_horizon_space(spacing as i16);
+-                return;
+-            }
+-        }
+-    }
+-
+     pub fn apply_text_format(
+         &mut self,
+         id: i32,
+--- a/crates/rfvp/src/subsystem/world.rs
++++ b/crates/rfvp/src/subsystem/world.rs
+@@ -725,12 +725,6 @@
+         m.insert("TextPause".into(), Box::new(TextPause));
+         m.insert("TextPos".into(), Box::new(TextPos));
+         m.insert("TextPrint".into(), Box::new(TextPrint));
+-        #[cfg(all(windows, not(feature = "old_school")))]
+-        {
+-            use crate::subsystem::components::syscalls::text::SakuraFontLabel;
+-            m.insert("SakuraCurrentFontLabel".into(), Box::new(SakuraFontLabel::<26>));
+-            m.insert("SakuraFontChoiceLabel".into(), Box::new(SakuraFontLabel::<24>));
+-        }
+         m.insert("TextReprint".into(), Box::new(TextReprint));
+         m.insert("TextShadowDist".into(), Box::new(TextShadowDist));
+         m.insert("TextSize".into(), Box::new(TextSize));
+--- a/crates/rfvp/src/vm_runner.rs
++++ b/crates/rfvp/src/vm_runner.rs
+@@ -139,10 +139,9 @@
+                     match try_decode_state_chunk_v1(&bytes) {
+                         Ok(Some(mut s)) => {
+                             #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+-                            if game.save_manager.sakura_text_jump {
+-                                // The script saved immediately before ThreadNext at this site.
+-                                // On any load of that checkpoint, the original FVP returns True
+-                                // so the script restores the scene instead of saving it again.
++                            if game.save_manager.is_sakura_checkpoint(slot) {
++                                // The original FVP returns True from ThreadNext on restore.
++                                // Resume the Sakura checkpoint at that specific return site.
+                                 for context in &mut s.vm.contexts {
+                                     if context.cursor == 0x37aaf {
+                                         context.cursor = 0x37ab5;
+@@ -155,14 +154,10 @@
+                             } else {
+                                 #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+                                 if game.save_manager.sakura_text_jump {
+-                                    // The pending rewind write belonged to the frame that
+-                                    // created this save. Do not replay it after a load.
+-                                    crate::script::global::GLOBAL.lock().unwrap()
+-                                        .set(1832, crate::script::Variant::Nil);
+-                                    game.inputs_manager.set_flash();
+                                     if game.save_manager.is_sakura_checkpoint(slot) {
+                                         // The click that activated a history row belongs to the
+                                         // old state. It must not advance the restored dialogue.
++                                        game.inputs_manager.set_flash();
+                                         self.waiting_for_jump_input = true;
+                                     }
+                                     game.history_manager = Default::default();
+@@ -174,7 +169,6 @@
+                                         Ok(None) => {}
+                                         Err(err) => log::warn!("load: invalid Sakura state for slot {slot}: {err:#}"),
+                                     }
+-                                    game.save_manager.replace_prepared_after_load(bytes);
+                                     log::debug!("Sakura restored RFVP slot {slot}");
+                                 }
+                             }

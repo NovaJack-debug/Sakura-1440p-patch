@@ -1,0 +1,4 @@
+* text=auto
+/engine/** -text
+/patches/*.patch -text
+/docs/usage-*.txt -text

@@ -1,0 +1,14 @@
+/build/
+/dist/
+__pycache__/
+*.pyc
+*.exe
+*.dll
+*.zip
+*.bin
+*.dat
+*.hcb
+*.ass
+*.pdb
+/save/
+/rewind/
