@@ -181,7 +181,10 @@ impl VmRunner {
                                     }
                                     game.history_manager = Default::default();
                                     match crate::subsystem::save_state::read_sakura_state(&bytes) {
-                                        Ok(Some(state)) => {
+                                        Ok(Some((camera, state))) => {
+                                            if let Some(camera) = camera {
+                                                game.motion_manager.restore_camera(camera);
+                                            }
                                             game.history_manager = state.history;
                                             game.motion_manager.restore_active_fades(state.fades);
                                         }

@@ -6,13 +6,13 @@
 
 ## 下载和使用
 
-三版高清补丁见 [1.20 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.20)。三版全解锁存档见 [1.11 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.11)。
+三版高清补丁见 [1.21 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.21)。三版全解锁存档见 [1.11 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.11)。
 
 | 下载包 | 游戏版本 | 启动器旁的存档目录 |
 | --- | --- | --- |
-| `Sakura1440-JP-1.20.zip` | 日文原版 | `Japanese/save` |
-| `Sakura1440-CN-018-1.20.zip` | Windows 汉化 v0.1.8+HS | `Chinese/save` |
-| `Sakura1440-CN-020-1.20.zip` | Windows 汉化 v0.2.0_0222_fix1 | `Chinese-v020/save` |
+| `Sakura1440-JP-1.21.zip` | 日文原版 | `Japanese/save` |
+| `Sakura1440-CN-018-1.21.zip` | Windows 汉化 v0.1.8+HS | `Chinese/save` |
+| `Sakura1440-CN-020-1.21.zip` | Windows 汉化 v0.2.0_0222_fix1 | `Chinese-v020/save` |
 
 1. 将 ZIP 内的整个文件夹解压到包含 `Sakura.hcb` 的游戏目录。
 2. 运行解压后文件夹内的启动器。日文与汉化版可同时安装。
@@ -42,6 +42,7 @@
 
 - 2560 × 1440 的内部渲染，支持高分辨率文字、立绘和 CG。窗口大小沿用游戏设定。
 - ALBUM → BUSTSHOT MODE 支持用滚轮围绕指针缩放人物（12.5%～400%），按住中键拖动，按 Home 恢复默认构图。
+- 修复 LOG 回跳后镜头距离变化的问题。更新后新生成的回跳点会保存镜头位置和运动进度。
 - 修复 CG 自动及手动缩放时的短暂重影，优化 CG 解码和遮罩转场。
 - 修复全屏片头被裁切的问题，改善 OP1 和 OP2 的 WMV 解码缓冲。
 - 中文版可使用原汉化安装中的 ASS 字幕、字体和 libass 渲染 OP1 与 OP2 的歌词特效。

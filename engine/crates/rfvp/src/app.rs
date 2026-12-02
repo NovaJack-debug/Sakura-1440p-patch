@@ -1265,6 +1265,7 @@ impl App {
                 let gd = &mut **gd;
                 state_snap.remove_unused_stack_space();
                 gd.save_manager.prepare_sakura_state(crate::subsystem::save_state::SakuraStateRef {
+                    camera: gd.motion_manager.camera_snapshot(),
                     history: &gd.history_manager,
                     fades: gd.motion_manager.capture_active_fades(),
                 })?;

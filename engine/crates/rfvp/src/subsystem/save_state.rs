@@ -27,6 +27,7 @@ const MAX_SAKURA_STATE_BYTES: usize = 1024 * 1024;
 #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
 #[derive(Serialize)]
 pub(crate) struct SakuraStateRef<'a> {
+    pub camera: super::resources::motion_manager::V3dMotionContainer,
     pub history: &'a super::resources::history_manager::HistoryManager,
     pub fades: Vec<super::resources::motion_manager::SavedAlphaMotion>,
 }
@@ -40,19 +41,24 @@ pub(crate) struct SakuraState {
 
 #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
 pub(crate) fn append_sakura_state(out: &mut Vec<u8>, state: &[u8]) -> Result<()> {
-    snapshot_codec::append_chunk(out, state, SAKURA_MAGIC, MAX_SAKURA_STATE_BYTES)
+    snapshot_codec::append_chunk(out, state, *b"RFJ2", MAX_SAKURA_STATE_BYTES)
 }
 
 #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
-pub(crate) fn read_sakura_state(bytes: &[u8]) -> Result<Option<SakuraState>> {
+pub(crate) fn read_sakura_state(bytes: &[u8]) -> Result<Option<(Option<super::resources::motion_manager::V3dMotionContainer>, SakuraState)>> {
     let Some(state) =
         snapshot_codec::find_chunk(bytes, snapshot_codec::STATE_MAGIC, MAX_STATE_PAYLOAD_BYTES)?
     else {
         return Ok(None);
     };
     let history_end = bytes.len() - snapshot_codec::FOOTER_LEN - state.len();
+    let prefix = &bytes[..history_end];
+    if let Some(payload) = snapshot_codec::find_chunk(prefix, *b"RFJ2", MAX_SAKURA_STATE_BYTES)? {
+        let (camera, state) = snapshot_codec::decode(payload)?;
+        return Ok(Some((Some(camera), state)));
+    }
     snapshot_codec::find_chunk(&bytes[..history_end], SAKURA_MAGIC, MAX_SAKURA_STATE_BYTES)?
-        .map(snapshot_codec::decode)
+        .map(|payload| snapshot_codec::decode(payload).map(|state| (None, state)))
         .transpose()
 }
 
@@ -205,6 +211,28 @@ pub fn try_decode_state_chunk_v1(file_bytes: &[u8]) -> Result<Option<SaveStateSn
 #[cfg(all(test, not(feature = "no_std")))]
 mod tests {
     use super::*;
+
+    #[cfg(all(windows, feature = "gpu-render"))]
+    #[test]
+    fn rewind_camera_round_trip() {
+        use super::super::resources::motion_manager::{V3dMotionContainer, V3dMotionType};
+        let mut camera = V3dMotionContainer::new();
+        camera.set_v3d(42, -86, 725);
+        camera.set_motion(11, 72, 950, 400, V3dMotionType::Linear, false).unwrap();
+        camera.set_paused(true);
+        let expected = snapshot_codec::encode(&camera).unwrap();
+        let history = Default::default();
+        let payload = snapshot_codec::encode(&SakuraStateRef { camera, history: &history, fades: vec![] }).unwrap();
+        let mut slot = vec![];
+        append_sakura_state(&mut slot, &payload).unwrap();
+        snapshot_codec::append_chunk(&mut slot, &[], snapshot_codec::STATE_MAGIC, MAX_STATE_PAYLOAD_BYTES).unwrap();
+        let (restored, _) = read_sakura_state(&slot).unwrap().unwrap();
+        assert_eq!(snapshot_codec::encode(&restored.unwrap()).unwrap(), expected);
+        if let Ok(path) = std::env::var("RFVP_TEST_SAVE") {
+            let old = std::fs::read(path).unwrap();
+            assert!(read_sakura_state(&old).unwrap().unwrap().0.is_none());
+        }
+    }
 
     /// Slot files written by the desktop build must keep loading. Point `RFVP_TEST_SAVE` at a
     /// real `rfvp_sNNN.bin` to check one; without it the test does nothing.

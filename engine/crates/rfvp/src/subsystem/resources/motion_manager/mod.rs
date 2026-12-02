@@ -526,6 +526,14 @@ impl MotionManager {
         self.v3d_motion_container.test_motion()
     }
 
+    pub(crate) fn camera_snapshot(&self) -> V3dMotionContainer {
+        self.v3d_motion_container.clone()
+    }
+
+    pub(crate) fn restore_camera(&mut self, camera: V3dMotionContainer) {
+        self.v3d_motion_container = camera;
+    }
+
     pub fn set_v3d(&mut self, x: i32, y: i32, z: i32) {
         self.v3d_motion_container.set_v3d(x, y, z)
     }
