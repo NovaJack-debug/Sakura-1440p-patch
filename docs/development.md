@@ -11,6 +11,7 @@
 | 版本识别、游戏文件定位、CG 镜头脚本、汉化资源加载 | [sakura_patch.rs](../engine/crates/rfvp/src/sakura_patch.rs) |
 | 渲染尺寸、原图读取、渲染与存档衔接 | [app.rs](../engine/crates/rfvp/src/app.rs)、[texture.rs](../engine/crates/rfvp/src/subsystem/resources/texture.rs) |
 | CG 遮罩淡入淡出 | [gpu_mask_wipe.rs](../engine/crates/rfvp/src/rendering/gpu_mask_wipe.rs)、[gpu_mask_wipe.wgsl](../engine/crates/rfvp/src/rendering/gpu_mask_wipe.wgsl) |
+| OP 中文字幕、ASS 位图合成 | [sakura_subtitles.rs](../engine/crates/rfvp/src/subsystem/resources/videoplayer/sakura_subtitles.rs)、[sakura_op_ass.c](../tools/sakura_op_ass.c) |
 | 字体选择、字形排版与字体栏宽度 | [text_manager.rs](../engine/crates/rfvp/src/subsystem/resources/text_manager.rs)、[text.rs](../engine/crates/rfvp/src/subsystem/components/syscalls/text.rs) |
 | 存档、读档和历史回跳 | [save_manager.rs](../engine/crates/rfvp/src/subsystem/resources/save_manager.rs)、[vm_runner.rs](../engine/crates/rfvp/src/vm_runner.rs)、[sakura_jump_delta.rs](../engine/crates/rfvp/src/sakura_jump_delta.rs) |
 
@@ -27,6 +28,8 @@ python .\tools\build.py --edition JP
 ```
 
 脚本从 GitHub 获取固定版本的 RFVP 源码，应用当前仓库的修改，然后运行 Cargo。发行 ZIP 写入 `dist/`。Rust 编译时会将本机源码和依赖路径改写为通用路径。要从已有的上游 ZIP 构建，可传入 `--upstream-archive 路径`。
+
+汉化版还使用同一套 LLVM-MinGW 的 `i686-w64-mingw32-gcc` 构建字幕辅助程序。它在播放 OP 时调用用户原汉化安装自带的 32 位 libass 和 ASS 字幕。字幕按影片的播放时间绘制，并与影片一起缩放。[libass](https://github.com/libass/libass)
 
 要在编辑器中查看完整工程，可先展开源码，再从 `build/source-<版别>/` 打开 Cargo 工作区。
 

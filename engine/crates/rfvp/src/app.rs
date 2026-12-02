@@ -2266,6 +2266,12 @@ impl AppBuilder {
         self
     }
 
+    #[cfg(all(windows, not(feature = "no_std"), feature = "native-video", feature = "audio", not(feature = "old_school")))]
+    pub(crate) fn with_sakura_subtitles(mut self, root: std::path::PathBuf, version_020: bool) -> Self {
+        self.world.video_manager.set_sakura_subtitles(root, version_020);
+        self
+    }
+
     /// The browser build has no game folder on disk; it hands over its files with
     /// [`Self::with_wasm_vfs`].
     #[cfg(target_arch = "wasm32")]

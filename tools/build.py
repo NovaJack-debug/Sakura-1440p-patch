@@ -90,14 +90,33 @@ def compile_launcher(source, linker):
     return launcher
 
 
-def package(edition, source, launcher):
+def compile_subtitle_helper(destination, linker):
+    compiler = Path(which(linker) or linker).resolve()
+    compiler = compiler.with_name(f"i686-w64-mingw32-gcc{compiler.suffix}")
+    if not compiler.is_file():
+        raise FileNotFoundError("The Chinese build needs the 32-bit LLVM-MinGW GCC driver.")
+    helper = destination / "sakura-op-ass.exe"
+    subprocess.run(
+        [str(compiler), "-O2", "-Wall", "-Wextra", "-municode", "-s",
+         str(ROOT / "tools" / "sakura_op_ass.c"), "-o", str(helper)],
+        check=True,
+    )
+    return helper
+
+
+def package(edition, source, launcher, subtitle_helper=None):
     name = f"Sakura1440-{edition}"
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
     output = dist / f"{name}.zip"
     source_prefix = f"{name}/RFVP-source"
+    if edition == "CN" and subtitle_helper is None:
+        raise ValueError("The Chinese patch requires the OP subtitle helper.")
     with ZipFile(output, "w", compression=ZIP_DEFLATED, compresslevel=6) as archive:
         archive.write(launcher, f"{name}/{name}.exe")
+        if edition == "CN":
+            archive.write(subtitle_helper, f"{name}/sakura-op-ass.exe")
+            archive.write(ROOT / "tools" / "sakura_op_ass.c", f"{source_prefix}/tools/sakura_op_ass.c")
         archive.write(ROOT / "docs" / f"usage-{edition.lower()}.txt", f"{name}/使用说明.txt")
         archive.writestr(
             f"{source_prefix}/README.txt",
@@ -139,7 +158,8 @@ def main():
         checkout = Path(directory)
         prepare(checkout, upstream, args.edition)
         launcher = compile_launcher(checkout, linker)
-        package(args.edition, checkout, launcher)
+        helper = compile_subtitle_helper(checkout, linker) if args.edition == "CN" else None
+        package(args.edition, checkout, launcher, helper)
 
 
 if __name__ == "__main__":

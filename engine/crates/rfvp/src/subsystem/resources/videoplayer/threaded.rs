@@ -35,6 +35,8 @@ use symphonia::core::probe::Hint;
 use symphonia::default::{get_codecs, get_probe};
 
 use super::{MovieFrame, MovieMode, MovieRequest, MovieSource};
+#[cfg(windows)]
+use super::sakura_subtitles::{SakuraOpSubtitles, SubtitleRenderer, SubtitleTrack};
 use crate::utils::file::app_base_path;
 
 /// Cap buffered decoded frames on the main thread.
@@ -230,6 +232,7 @@ impl WmvPlayback {
         screen_w: u32,
         screen_h: u32,
         audio_manager: Option<Arc<AudioManager>>,
+        #[cfg(windows)] subtitles: Option<SubtitleTrack>,
     ) -> Result<Self> {
         let wmv_path = wmv_path.as_ref().to_path_buf();
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -284,6 +287,18 @@ impl WmvPlayback {
                     }
                 };
 
+                #[cfg(windows)]
+                let mut subtitle_renderer = subtitles.and_then(|track| {
+                    match SubtitleRenderer::start(track, screen_w, screen_h) {
+                        Ok(renderer) => Some(renderer),
+                        Err(error) => {
+                            log::warn!("OP subtitles unavailable: {error:#}");
+                            None
+                        }
+                    }
+                });
+                #[cfg(windows)]
+                let mut first_pts_ms = None;
                 while !stop.load(Ordering::Relaxed) {
                     let fr = match dec.next_frame() {
                         Ok(Some(fr)) => fr,
@@ -301,6 +316,18 @@ impl WmvPlayback {
                     // Convert+scale into a screen-sized RGBA buffer.
                     let mut rgba = Vec::new();
                     yuv420_to_rgba_scaled(&fr.frame, screen_w, screen_h, &mut rgba);
+
+                    #[cfg(windows)]
+                    if let Some(renderer) = subtitle_renderer.as_mut() {
+                        // WMV streams may start at a nonzero timestamp. The video clock and
+                        // external ASS track both start at the first decoded frame.
+                        let first_pts = *first_pts_ms.get_or_insert(fr.pts_ms);
+                        let timestamp = fr.pts_ms.saturating_sub(first_pts);
+                        if let Err(error) = renderer.composite(timestamp, &mut rgba) {
+                            log::warn!("OP subtitles stopped: {error:#}");
+                            subtitle_renderer = None;
+                        }
+                    }
 
                     if tx
                         .send(WmvRgbaFrame {
@@ -1231,7 +1258,10 @@ impl MovieSource for MpegPlayback {
 
 /// Open a movie for the threaded decoders, which read a file: the movie itself when it is a
 /// loose file of the game, otherwise a copy extracted from its pack into a cache directory.
-pub(super) fn open(request: &MovieRequest<'_>) -> Result<Box<dyn MovieSource>> {
+pub(super) fn open(
+    request: &MovieRequest<'_>,
+    #[cfg(windows)] subtitles: Option<&SakuraOpSubtitles>,
+) -> Result<Box<dyn MovieSource>> {
     let path = resolve_movie_real_path(request.vfs, request.name)?;
     let audio = request.audio.clone();
     let (mode, screen_w, screen_h) = (request.mode, request.screen_w, request.screen_h);
@@ -1244,6 +1274,8 @@ pub(super) fn open(request: &MovieRequest<'_>) -> Result<Box<dyn MovieSource>> {
     if ext == "wmv" || ext == "asf" {
         Ok(Box::new(WmvPlayback::open_from_wmv_path(
             &path, mode, screen_w, screen_h, audio,
+            #[cfg(windows)]
+            subtitles.and_then(|profile| profile.for_movie(&request.name.to_ascii_lowercase())),
         )?))
     } else if matches!(
         ext.as_str(),

@@ -203,6 +203,12 @@ impl SakuraPatch {
         };
         fs::create_dir_all(&self.data)
             .with_context(|| format!("无法创建存档目录 {}", self.data.display()))?;
+        #[cfg(all(feature = "native-video", feature = "audio"))]
+        let app = if matches!(self.edition, Edition::Chinese) {
+            app.with_sakura_subtitles(self.root, matches!(self.revision, ScriptRevision::Chinese020))
+        } else {
+            app
+        };
         Ok(app.with_patch_files(vfs, Arc::new(StdDir::new(&self.data)), save_nls, font))
     }
 }

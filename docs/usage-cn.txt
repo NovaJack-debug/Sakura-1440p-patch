@@ -20,7 +20,11 @@
 先在游戏目录完整安装 v0.1.8+HS 或 Windows v0.2.0_0222_fix1，并安装汉化图片资源。
 启动器自动识别版本，直接读取汉化译文、界面图片和替换 CG。请保留同一版本的 Sakura.hcb、patch.dat、patch.bin 及 subtitle 文件夹。
 两个版本的剧情脚本地址不同，存档和回跳记录分别保存。请在升级前保留原游戏和存档，并用 v0.2.0 新开存档。
-原 SakuraChs.exe 的存档不支持迁移。影片和歌曲的外挂 ASS 字幕需通过原汉化启动器观看。
+原 SakuraChs.exe 的存档不支持迁移。
+
+OP 中文字幕
+OP1 和 OP2 自动使用原汉化的 ASS 字幕。升级时请将 Sakura1440-CN.exe 和 sakura-op-ass.exe 一起放到原启动器的位置。
+请保留游戏目录中的 subtitle 文件夹，以及 v0.1.8+HS 的 libass-9.dll 或 v0.2.0 的 ass.dll。
 
 字体选择
 在 OPTION → 音量・文本设置 → 字体选择中切换。花园明朝 A 是默认字体。
