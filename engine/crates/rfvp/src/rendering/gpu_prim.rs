@@ -1,5 +1,7 @@
 #[path = "gpu_mask_wipe.rs"]
 mod gpu_mask_wipe;
+#[path = "portrait_view.rs"]
+mod portrait_view;
 use gpu_mask_wipe::{uses_gpu_wipe, GpuMaskWipe};
 
 use std::{collections::HashMap, sync::Arc};
@@ -54,6 +56,7 @@ struct GraphGpuEntry {
 /// - Upload GraphBuff images to GPU lazily and refresh on generation bumps.
 /// - Keep rendering code independent from scripting/syscall layers.
 pub struct GpuPrimRenderer {
+    pub portrait_view: portrait_view::PortraitView,
     virtual_size: (u32, u32),
     vb: VertexBuffer<PosColTexVertex>,
     vb_capacity: u32,
@@ -134,6 +137,7 @@ impl GpuPrimRenderer {
         };
 
         Self {
+            portrait_view: Default::default(),
             virtual_size,
             vb,
             vb_capacity,
@@ -767,7 +771,7 @@ impl GpuPrimRenderer {
                                 );
 
                                 self.emit_sprite_vertices(
-                                    model,
+                                    self.portrait_view.model(g.get_texture_path(), model),
                                     w,
                                     h,
                                     uv0,
@@ -1036,6 +1040,11 @@ impl GpuPrimRenderer {
 
         let prim_manager = motion.prim_manager();
         let graphs = motion.graphs();
+        // The album script loads this sheet into slot 2503 only for standing art.
+        let in_gallery = graphs.get(2503).is_some_and(|graph| {
+            graph.get_texture_path().rsplit('/').next().is_some_and(|name| name.eq_ignore_ascii_case("a_bus_s1"))
+        });
+        self.portrait_view.set_active(in_gallery);
         let snow_motions = motion.snow_motions();
 
         self.prune_unloaded_graph_cache(graphs);

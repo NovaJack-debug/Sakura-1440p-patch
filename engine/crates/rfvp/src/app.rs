@@ -495,12 +495,20 @@ impl App {
                     };
                     if !consumed_by_legacy_modal {
                         let mut gd = gd_write(&self.game_data);
-                        update_input_events(
+                        let cursor_move = matches!(event, WindowEvent::CursorMoved { .. });
+                        let surface = (self.surface_config.width, self.surface_config.height);
+                        if cursor_move {
+                            update_input_events(event, &mut **gd, surface, self.virtual_size);
+                        }
+                        let input = &gd.inputs_manager;
+                        let consumed = self.prim_renderer.portrait_view.handle_input(
                             event,
-                            &mut **gd,
-                            (self.surface_config.width, self.surface_config.height),
-                            self.virtual_size,
+                            (input.get_cursor_x(), input.get_cursor_y()),
+                            input.get_cursor_in(),
                         );
+                        if !consumed && !cursor_move {
+                            update_input_events(event, &mut **gd, surface, self.virtual_size);
+                        }
                     } else if !self.legacy_save_load_ui.is_active() {
                         set_legacy_save_load_menu_visible(false);
                     }
