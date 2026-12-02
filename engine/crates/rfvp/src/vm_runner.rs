@@ -124,6 +124,20 @@ impl VmRunner {
         if let Some(slot) = game.save_manager.take_load_request() {
             match read_slot_for_load(game, slot) {
                 Ok(bytes) => {
+                    let snapshot = try_decode_state_chunk_v1(&bytes);
+                    #[cfg(all(windows, feature = "gpu-render", not(feature = "old_school")))]
+                    if game.save_manager.sakura_text_jump {
+                        if let Ok(Some(state)) = &snapshot {
+                            let addresses = state.vm.contexts.iter()
+                                .flat_map(|context| context.instruction_addresses())
+                                .collect();
+                            if !parser.accepts_saved_addresses(addresses) {
+                                log::warn!("读档已取消。存档 {slot} 的剧情位置与当前汉化版本不匹配。");
+                                game.inputs_manager.set_flash();
+                                return Ok(VmTickReport::default());
+                            }
+                        }
+                    }
                     let nls = game.get_nls();
                     if let Err(e) = game
                         .save_manager
@@ -136,7 +150,7 @@ impl VmRunner {
                         );
                     }
 
-                    match try_decode_state_chunk_v1(&bytes) {
+                    match snapshot {
                         Ok(Some(mut s)) => {
                             #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
                             if game.save_manager.sakura_text_jump {

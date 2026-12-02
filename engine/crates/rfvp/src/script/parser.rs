@@ -119,6 +119,37 @@ struct FetchWindow {
 unsafe impl Sync for Parser {}
 
 impl Parser {
+    /// Verify the VM's saved cursor and call frames against this script's
+    /// instruction boundaries before restoring a Sakura save.
+    #[cfg(all(windows, feature = "gpu-render", not(feature = "old_school")))]
+    pub(crate) fn accepts_saved_addresses(&self, mut addresses: Vec<usize>) -> bool {
+        let code = &self.buffer[..self.sys_desc_offset as usize];
+        addresses.sort_unstable();
+        let mut cursor = 4;
+        // A thread's initial stack frame uses usize::MAX as the return sentinel.
+        for address in addresses.into_iter().filter(|&address| address != 0 && address != usize::MAX) {
+            if address >= code.len() {
+                return false;
+            }
+            while cursor < address {
+                // HCB opcodes are a byte, with fixed-width operands except
+                // PushString, whose first operand is its byte length.
+                let operands = match code[cursor] {
+                    0x02 | 0x06 | 0x07 | 0x0a | 0x0d => 4,
+                    0x01 | 0x03 | 0x0b | 0x0f | 0x11 | 0x15 | 0x17 => 2,
+                    0x0c | 0x10 | 0x12 | 0x16 | 0x18 => 1,
+                    0x0e => 1 + code[cursor + 1] as usize,
+                    _ => 0,
+                };
+                cursor += 1 + operands;
+            }
+            if cursor != address {
+                return false;
+            }
+        }
+        true
+    }
+
     /// `N` script bytes from `offset`, from the fetch window, refilling it if needed.
     #[cfg(feature = "old_school")]
     #[inline]

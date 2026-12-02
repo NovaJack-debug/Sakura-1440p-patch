@@ -2260,6 +2260,7 @@ impl AppBuilder {
         self.world.vfs = vfs;
         self.world.save_manager.set_storage(Some(save_storage));
         self.world.save_manager.sakura_text_jump = true;
+        self.world.video_manager.set_scene_size(self.size);
         self.patch_font = font;
         self.patch_save_nls = Some(save_nls);
         self

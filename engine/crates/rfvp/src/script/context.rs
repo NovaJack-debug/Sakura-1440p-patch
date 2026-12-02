@@ -90,6 +90,18 @@ pub struct ContextSnapshotV1 {
     pub should_break: bool,
 }
 
+#[cfg(all(windows, feature = "gpu-render", not(feature = "old_school")))]
+impl ContextSnapshotV1 {
+    pub(crate) fn instruction_addresses(&self) -> impl Iterator<Item = usize> + '_ {
+        [self.start_addr as usize, self.cursor].into_iter().chain(
+            self.stack.iter().filter_map(|value| match value {
+                Variant::SavedStackInfo(frame) => Some(frame.return_addr),
+                _ => None,
+            }),
+        )
+    }
+}
+
 impl Context {
     pub fn new(start_addr: u32, id: u32) -> Self {
         let mut ctx = Context {

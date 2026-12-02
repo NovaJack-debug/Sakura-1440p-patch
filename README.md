@@ -2,27 +2,29 @@
 
 **此项目由 AI 编写完成。**
 
-为《樱花萌放。》（さくら、もゆ。）提供 Windows 64 位的 2560 × 1440 内部渲染。补丁以 RFVP 为基础，支持日文原版和 v0.1.8+HS 中文汉化版。
+为《樱花萌放。》（さくら、もゆ。）提供 Windows 64 位的 2560 × 1440 内部渲染。补丁以 RFVP 为基础，支持日文原版、Windows 汉化 v0.1.8+HS 和 Windows 汉化 v0.2.0_0222_fix1。
 
 ## 下载和使用
 
-从 [1.00 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.00) 下载适用版本。
+从 [1.10 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.10) 下载与你的游戏版本对应的补丁和全 CG 存档。
 
-| 下载包 | 游戏版本 | 启动器 |
+| 下载包 | 游戏版本 | 启动器旁的存档目录 |
 | --- | --- | --- |
-| `Sakura1440-JP.zip` | 日文原版 | `Sakura1440-JP.exe` |
-| `Sakura1440-CN.zip` | 已安装 v0.1.8+HS 的中文汉化版 | `Sakura1440-CN.exe` |
+| `Sakura1440-JP-1.10.zip` | 日文原版 | `Japanese/save` |
+| `Sakura1440-CN-018-1.10.zip` | Windows 汉化 v0.1.8+HS | `Chinese/save` |
+| `Sakura1440-CN-020-1.10.zip` | Windows 汉化 v0.2.0_0222_fix1 | `Chinese-v020/save` |
 
 1. 将 ZIP 内的整个文件夹解压到包含 `Sakura.hcb` 的游戏目录。
 2. 运行解压后文件夹内的启动器。日文与汉化版可同时安装。
 3. 汉化版从游戏目录读取 `patch.dat`、`patch.bin` 和 `subtitle`。请保留原汉化安装。
 
-存档默认位于启动器旁的 `Japanese/save` 或 `Chinese/save`。更新时保留对应目录，即可继续读取有效的 RFVP 存档。
+同一汉化版本更新启动器时可以继续使用有效的 RFVP 存档。安装对应的全 CG 存档前，请先备份存档目录里的 `rfvp_global.bin`。全 CG 存档解锁 683 项 CG，并使用游戏默认设置。
 
 ## 主要功能
 
 - 2560 × 1440 的内部渲染，支持高分辨率文字、立绘和 CG。窗口大小沿用游戏设定。
 - 修复 CG 自动及手动缩放时的短暂重影，优化 CG 解码和遮罩转场。
+- 修复全屏片头被裁切的问题，改善 OP1 和 OP2 的 WMV 解码缓冲。
 - 在 LOG 历史记录中点击目标行的右半部分即可回跳，左侧语音按钮仍可重播。最多保留 64 个回跳点。
 - 汉化版支持系统字体选择、完整字体名称显示，以及读取旧存档后手动存档的修复。
 

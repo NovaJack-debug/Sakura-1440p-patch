@@ -24,7 +24,7 @@
 @@ -91,31 +91,10 @@
              None
          };
-         apply_text_jump(&mut script);
+         apply_text_jump(&mut script, code_end);
 -        // Change only the font picker calls, keeping every script address stable.
 -        let font_labels: [(u16, &str, &[usize]); 2] = [
 -            (0x8000, "SakuraCurrentFontLabel", &[0x923c2, 0x9477d]),
@@ -218,7 +218,7 @@
 --- a/crates/rfvp/src/vm_runner.rs
 +++ b/crates/rfvp/src/vm_runner.rs
 @@ -139,10 +139,9 @@
-                     match try_decode_state_chunk_v1(&bytes) {
+                     match snapshot {
                          Ok(Some(mut s)) => {
                              #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
 -                            if game.save_manager.sakura_text_jump {
