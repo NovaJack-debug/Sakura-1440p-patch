@@ -20,6 +20,24 @@
 
 同一汉化版本更新启动器时可以继续使用有效的 RFVP 存档。安装对应的全解锁存档前，请先备份存档目录里的 `rfvp_global.bin`。全解锁存档包含通关状态、各项鉴赏与全篇已读，使用游戏默认设置。
 
+## 原版与 1440p 画面对比
+
+点击截图可查看原尺寸。第一组 CG 的构图接近，可以对照小黑的发丝、睫毛和围巾边缘。两组对白截图取自同一句台词，人物在镜头中的大小有所不同。
+
+| 场景 | 原版（720p 内部渲染） | 高清补丁（1440p 内部渲染） |
+| --- | --- | --- |
+| 小黑 · 事件 CG | [![小黑 · 事件 CG，原版](docs/screenshots/cg-original.webp)](docs/screenshots/cg-original.webp) | [![小黑 · 事件 CG，高清补丁](docs/screenshots/cg-1440p.webp)](docs/screenshots/cg-1440p.webp) |
+| 大雅 · 日间对白 | [![大雅 · 日间对白，原版](docs/screenshots/day-original.webp)](docs/screenshots/day-original.webp) | [![大雅 · 日间对白，高清补丁](docs/screenshots/day-1440p.webp)](docs/screenshots/day-1440p.webp) |
+| 小黑 · 夜间对白 | [![小黑 · 夜间对白，原版](docs/screenshots/night-original.webp)](docs/screenshots/night-original.webp) | [![小黑 · 夜间对白，高清补丁](docs/screenshots/night-1440p.webp)](docs/screenshots/night-1440p.webp) |
+
+## 立绘鉴赏操作演示
+
+进入 **ALBUM → BUSTSHOT MODE**，选中小黑。把指针放在人物附近，向下滚动滚轮就能从半身缩到全身。按住鼠标中键向左下方拖动，小黑会跟着移动，背景和菜单留在原位。按 **Home** 可恢复第一张图的构图。
+
+| 默认构图 | 滚轮缩小 | 保持缩放比例，中键拖动 |
+| --- | --- | --- |
+| [![小黑的默认半身构图](docs/screenshots/kuro-default.webp)](docs/screenshots/kuro-default.webp) | [![缩小后可见小黑全身和双脚](docs/screenshots/kuro-zoom.webp)](docs/screenshots/kuro-zoom.webp) | [![小黑移到画面左侧，大小不变](docs/screenshots/kuro-drag.webp)](docs/screenshots/kuro-drag.webp) |
+
 ## 主要功能
 
 - 2560 × 1440 的内部渲染，支持高分辨率文字、立绘和 CG。窗口大小沿用游戏设定。
