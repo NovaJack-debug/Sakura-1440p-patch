@@ -56,6 +56,8 @@ pub enum MovieMode {
     ModalWithAudio,
     /// Render as a layer: video only, engine continues.
     LayerNoAudio,
+    /// Script-controlled layer with its own soundtrack (Sakura openings).
+    LayerWithAudio,
 }
 
 /// A decoded frame, RGBA.

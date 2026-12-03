@@ -72,7 +72,7 @@ impl Mp4Playback {
         let stream = video_sys::VideoStream::open(&mp4_path).context("VideoStream::open")?;
 
         let (audio_data, audio_manager) = match mode {
-            MovieMode::ModalWithAudio => {
+            MovieMode::ModalWithAudio | MovieMode::LayerWithAudio => {
                 let am = audio_manager;
                 let data = match am.as_ref() {
                     None => {
@@ -237,7 +237,7 @@ impl WmvPlayback {
         let wmv_path = wmv_path.as_ref().to_path_buf();
         let stop_flag = Arc::new(AtomicBool::new(false));
         let (audio_data, audio_manager, audio_control) = match mode {
-            MovieMode::ModalWithAudio => {
+            MovieMode::ModalWithAudio | MovieMode::LayerWithAudio => {
                 let am = audio_manager;
                 let (data, control) = match am.as_ref() {
                     None => {
@@ -495,7 +495,7 @@ impl MpegPlayback {
         let mpeg_path = mpeg_path.as_ref().to_path_buf();
 
         let (audio_data, audio_manager) = match mode {
-            MovieMode::ModalWithAudio => {
+            MovieMode::ModalWithAudio | MovieMode::LayerWithAudio => {
                 let am = audio_manager;
                 let data = match am.as_ref() {
                     None => {
@@ -1454,6 +1454,26 @@ mod stream_tests {
             });
             Ok(())
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires RFVP_WMV_STREAM_TEST and a working audio device"]
+    fn opening_starts_movie_audio_on_first_frame() {
+        let path = std::env::var("RFVP_WMV_STREAM_TEST").unwrap();
+        let audio = Arc::new(AudioManager::new());
+        let mut movie = WmvPlayback::open_from_wmv_path(path, MovieMode::LayerWithAudio,
+            320, 180, Some(audio.clone()), None).unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while movie.next_due_frame().is_none() {
+            assert!(Instant::now() < deadline, "no decoded opening frame");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(movie.audio_playing, "movie audio backend rejected the soundtrack");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(audio.backend().is_playing(AudioStreamId::MOVIE));
+        movie.stop_and_cleanup();
+        assert!(!audio.backend().is_playing(AudioStreamId::MOVIE));
     }
 
     /// End-to-end check of the streaming path: the PCM a backend drains from the

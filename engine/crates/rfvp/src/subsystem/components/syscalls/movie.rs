@@ -52,7 +52,16 @@ pub fn movie_play(game_data: &mut GameData, path: &Variant, flag: &Variant) -> R
         MovieMode::ModalWithAudio
     };
 
-    let audio = if matches!(mode, MovieMode::ModalWithAudio) {
+    #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+    let mode = if mode == MovieMode::LayerNoAudio && game_data.save_manager.sakura_text_jump
+        && ["movie/01.wmv", "movie/02.wmv"].iter().any(|op| normalize_vfs_path(path).eq_ignore_ascii_case(op))
+    {
+        MovieMode::LayerWithAudio
+    } else {
+        mode
+    };
+
+    let audio = if mode != MovieMode::LayerNoAudio {
         Some(game_data.audio_manager())
     } else {
         None
