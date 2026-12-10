@@ -1067,6 +1067,17 @@ impl Context {
         self.id
     }
 
+    #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+    pub(crate) fn skip_sakura_log_voice(&mut self) {
+        // The original handler joins here after activating a history row.
+        self.cursor = 0x8b252;
+    }
+
+    #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+    pub(crate) fn set_sakura_row_hit(&mut self, hit: bool) {
+        self.return_value = if hit { Variant::True } else { Variant::Nil };
+    }
+
     /// get the program counter
     pub fn get_pc(&self) -> usize {
         self.cursor

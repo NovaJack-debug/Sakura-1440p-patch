@@ -210,6 +210,16 @@ pub struct SaveManager {
     absent: [core::sync::atomic::AtomicU32; SLOT_COUNT.div_ceil(32)],
     wall_time: Option<WallTime>,
     #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+    pub(crate) history_dir: Option<std::path::PathBuf>,
+    #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+    pub(crate) prepared_rewind: crate::vm_runner::sakura_rewind::History,
+    #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+    pub(crate) rewind_menu: Vec<(usize, String)>,
+    #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+    pub(crate) rewind_revision: u64,
+    #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+    pub(crate) rewind_choice: Option<(u64, usize)>,
+    #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
     pub(crate) sakura_text_jump: bool,
     #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
     sakura_state_for_save: Option<Vec<u8>>,
@@ -243,6 +253,16 @@ impl SaveManager {
             present: vec![false; SLOT_COUNT],
             absent: [const { core::sync::atomic::AtomicU32::new(0) }; SLOT_COUNT.div_ceil(32)],
             wall_time: None,
+            #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+            history_dir: None,
+            #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+            prepared_rewind: Default::default(),
+            #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+            rewind_menu: Vec::new(),
+            #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+            rewind_revision: 0,
+            #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+            rewind_choice: None,
             #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
             sakura_text_jump: false,
             #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
@@ -471,7 +491,12 @@ impl SaveManager {
         self.slots[slot as usize] = None;
         self.present[slot as usize] = false;
         if let (Some(storage), Some(path)) = (self.storage(), self.existing_path(slot)) {
-            let _ = storage.remove(&path);
+            if storage.remove(&path).is_ok() {
+                #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+                if let Some(dir) = &self.history_dir {
+                    if let Err(e) = crate::vm_runner::sakura_rewind::History::forget(dir, slot) { log::warn!("remove rewind history: {e}"); }
+                }
+            }
         }
     }
 
@@ -490,6 +515,11 @@ impl SaveManager {
             storage
                 .write(&to, &bytes)
                 .map_err(|err| anyhow!("write {to}: {err:?}"))?;
+            #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+            if let Some(dir) = self.history_dir.as_deref().filter(|_| dst <= 360 && src != dst) {
+                if let Err(e) = crate::vm_runner::sakura_rewind::History::for_slot(Some(dir), src, &bytes)
+                    .and_then(|history| history.persist(dir, dst, &bytes)) { log::warn!("copy rewind history: {e}"); }
+            }
         }
         self.slots[dst as usize] = Some(item);
         self.present[dst as usize] = true;
@@ -714,10 +744,22 @@ impl SaveManager {
     fn write_current_slot(&mut self, bytes: &[u8], nls: Nls) -> Result<()> {
         let slot = self.current_save_slot;
         if let Some(storage) = self.storage() {
+            #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+            let archived = if self.sakura_text_jump && slot <= 360 {
+                if self.history_dir.is_some() { crate::vm_runner::sakura_rewind::History::strip_archive(bytes)? } else { self.prepared_rewind.attach_to(bytes)? }
+            } else { None };
+            #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+            let bytes = archived.as_deref().unwrap_or(bytes);
             let path = self.save_path(slot);
             storage
                 .write(&path, bytes)
                 .map_err(|err| anyhow!("write {path}: {err:?}"))?;
+            #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+            if let Some(dir) = self.history_dir.as_deref().filter(|_| slot <= 360 && self.sakura_text_jump) {
+                if let Err(err) = self.prepared_rewind.persist(dir, slot, bytes) {
+                    log::warn!("slot {slot}: writing rewind history: {err}");
+                }
+            }
         }
         if let Ok(item) = SaveItem::load_from_mem(bytes, nls) {
             self.slots[slot as usize] = Some(Box::new(item));

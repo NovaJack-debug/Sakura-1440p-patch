@@ -89,7 +89,7 @@ impl SaveStateSnapshotV1 {
     }
 
     pub fn capture(game_data: &mut GameData) -> Self {
-        let globals_non_volatile = GLOBAL.lock().unwrap().snapshot_non_volatile();
+
 
         let vm = match game_data.save_manager.take_pending_vm_snapshot() {
             Some(s) => s,
@@ -99,6 +99,11 @@ impl SaveStateSnapshotV1 {
             }
         };
 
+        Self::capture_with_vm(game_data, vm)
+    }
+
+    pub(crate) fn capture_with_vm(game_data: &mut GameData, vm: ThreadManagerSnapshotV1) -> Self {
+        let globals_non_volatile = GLOBAL.lock().unwrap().snapshot_non_volatile();
         SaveStateSnapshotV1 {
             version: 1,
             motion: game_data.motion_manager.capture_snapshot_v1(),

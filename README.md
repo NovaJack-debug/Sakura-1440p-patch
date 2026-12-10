@@ -6,13 +6,13 @@
 
 ## 下载和使用
 
-三版高清补丁见 [1.22 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.22)。三版全解锁存档见 [1.11 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.11)。
+日文版和汉化通用版见 [1.23 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.23)。三版全解锁存档见 [1.11 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.11)。
 
 | 下载包 | 游戏版本 | 启动器旁的存档目录 |
 | --- | --- | --- |
-| `Sakura1440-JP-1.22.zip` | 日文原版 | `Japanese/save` |
-| `Sakura1440-CN-018-1.22.zip` | Windows 汉化 v0.1.8+HS | `Chinese/save` |
-| `Sakura1440-CN-020-1.22.zip` | Windows 汉化 v0.2.0_0222_fix1 | `Chinese-v020/save` |
+| `Sakura1440-JP-1.23.zip` | 日文原版 | `Japanese/save` |
+| `Sakura1440-CN-1.23.zip` | Windows 汉化 v0.1.8+HS | `Chinese/save` |
+| `Sakura1440-CN-1.23.zip` | Windows 汉化 v0.2.0_0222_fix1 | `Chinese-v020/save` |
 
 1. 将 ZIP 内的整个文件夹解压到包含 `Sakura.hcb` 的游戏目录。
 2. 运行解压后文件夹内的启动器。日文与汉化版可同时安装。
@@ -46,8 +46,11 @@
 - 修复 CG 自动及手动缩放时的短暂重影，优化 CG 解码和遮罩转场。
 - 修复全屏片头被裁切的问题，改善 OP1 和 OP2 的 WMV 解码缓冲。
 - 中文版可使用原汉化安装中的 ASS 字幕、字体和 libass 渲染 OP1 与 OP2 的歌词特效。
-- 在 LOG 历史记录中点击目标行的右半部分即可回跳，左侧语音按钮仍可重播。最多保留 64 个回跳点。
+- 在 LOG 中点击台词正文回到该次对白，点击头像或喇叭重播语音。按 F7 可选择仍在历史中的较早对白。
+- 手动存档会保留回跳历史，重启后读档也能继续回跳。同一版本的存档槽共享压缩数据，磁盘预算为 256 MiB。备份时请一起复制版本目录中的 `save` 和 `rewind-history`。
 - 汉化版支持系统字体选择、完整字体名称显示，以及读取旧存档后手动存档的修复。
+
+更新记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 源码与构建
 
@@ -64,3 +67,5 @@ RFVP 修改使用 [MPL 2.0](LICENSE)。使用的第三方代码及相应说明�
 ## 友情链接
 
 - [FVP 文本回跳补丁](https://github.com/NovaJack-debug/fvp-text-jump)
+
+文字高清化的倍率、纹理尺寸，以及立绘鉴赏的缩放锚点和图层选择，见[渲染实现说明](docs/development.md#文字如何在-1440p-下保持清晰)。

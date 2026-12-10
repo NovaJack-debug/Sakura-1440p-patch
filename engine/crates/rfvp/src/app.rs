@@ -449,6 +449,17 @@ impl App {
                             && !event.repeat
                         {
                             match event.physical_key {
+                                #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+                                PhysicalKey::Code(KeyCode::F7) if gd_write(&self.game_data).save_manager.sakura_text_jump => {
+                                    let (revision, entries) = {
+                                        let game = gd_write(&self.game_data);
+                                        (game.save_manager.rewind_revision, game.save_manager.rewind_menu.clone())
+                                    };
+                                    if let Some(index) = rewind_picker::choose(&entries) {
+                                        gd_write(&self.game_data).save_manager.rewind_choice = Some((revision, index));
+                                    }
+                                    return;
+                                }
                                 PhysicalKey::Code(KeyCode::F2) => {
                                     self.toggle_hud_window();
                                 }
@@ -2263,11 +2274,14 @@ impl AppBuilder {
         mut self,
         vfs: crate::subsystem::resources::vfs::Vfs,
         save_storage: Arc<dyn crate::host_api::RfvpStorage>,
+        history_dir: std::path::PathBuf,
         save_nls: Nls,
         font: Option<std::path::PathBuf>,
     ) -> Self {
         self.world.vfs = vfs;
         self.world.save_manager.set_storage(Some(save_storage));
+        #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+        { self.world.save_manager.history_dir = Some(history_dir); }
         self.world.save_manager.sakura_text_jump = true;
         self.world.video_manager.set_scene_size(self.size);
         self.patch_font = font;
@@ -3674,3 +3688,7 @@ fn frame_dump_path(_frame: u64) -> Option<std::path::PathBuf> {
     None
 }
 
+
+#[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+#[path = "rewind_picker.rs"]
+mod rewind_picker;

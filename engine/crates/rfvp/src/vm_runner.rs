@@ -21,6 +21,10 @@ macro_rules! uefi_vm_stage {
     ($($arg:tt)*) => {};
 }
 
+#[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+#[path = "sakura_rewind.rs"]
+pub(crate) mod sakura_rewind;
+
 /// The bytes of a save slot's file.
 fn read_slot_for_load(game: &GameData, slot: u32) -> Result<Vec<u8>> {
     game.save_manager.read_slot_file(slot)
@@ -35,6 +39,8 @@ pub struct VmRunner {
     tm: ThreadManager,
     #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
     waiting_for_jump_input: bool,
+    #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+    rewind: sakura_rewind::History,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -52,6 +58,8 @@ impl VmRunner {
             tm,
             #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
             waiting_for_jump_input: false,
+            #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+            rewind: Default::default(),
         }
     }
 
@@ -92,6 +100,13 @@ impl VmRunner {
         }
 
         #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+        if let Some((revision, index)) = game.save_manager.rewind_choice.take() {
+            if !game.save_manager.is_should_load() && revision == game.save_manager.rewind_revision && self.rewind.restore(index, game, &mut self.tm)? {
+                self.waiting_for_jump_input = true;
+                return Ok(VmTickReport::default());
+            }
+        }
+        #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
         if self.waiting_for_jump_input {
             // Leave the restored line on screen until a new input. The renderer still
             // animates the scene and text while the script is waiting here.
@@ -114,6 +129,10 @@ impl VmRunner {
             uefi_vm_stage!("[UEFI] VmRunner::tick before capture_snapshot_v1 pre");
             let started = crate::perf::start();
             let snap = self.tm.capture_snapshot_v1();
+            #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+            if game.save_manager.sakura_text_jump {
+                game.save_manager.prepared_rewind = self.rewind.clone();
+            }
             game.save_manager.set_pending_vm_snapshot(snap);
             crate::perf::stop(21, started);
             uefi_vm_stage!("[UEFI] VmRunner::tick after capture_snapshot_v1 pre");
@@ -180,6 +199,12 @@ impl VmRunner {
                                         self.waiting_for_jump_input = true;
                                     }
                                     game.history_manager = Default::default();
+                                    self.rewind = sakura_rewind::History::for_slot(game.save_manager.history_dir.as_deref(), slot, &bytes).unwrap_or_else(|err| {
+                                        log::warn!("slot {slot}: invalid rewind history: {err}");
+                                        Default::default()
+                                    });
+                                    game.save_manager.prepared_rewind = self.rewind.clone();
+                                    self.rewind.refresh_menu(game);
                                     match crate::subsystem::save_state::read_sakura_state(&bytes) {
                                         Ok(Some((camera, state))) => {
                                             if let Some(camera) = camera {
@@ -265,6 +290,8 @@ impl VmRunner {
             {
                 uefi_vm_stage!("[UEFI] VmRunner::tick before run_one_context tid={}", tid);
                 self.run_one_context(tid, game, parser)?;
+                #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+                if self.waiting_for_jump_input { break; }
                 uefi_vm_stage!("[UEFI] VmRunner::tick after run_one_context tid={}", tid);
             }
         }
@@ -284,6 +311,10 @@ impl VmRunner {
         if game.save_manager.wants_vm_snapshot_capture() {
             let started = crate::perf::start();
             let snap = self.tm.capture_snapshot_v1();
+            #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+            if game.save_manager.sakura_text_jump {
+                game.save_manager.prepared_rewind = self.rewind.clone();
+            }
             game.save_manager.set_pending_vm_snapshot(snap);
             crate::perf::stop(21, started);
         }
@@ -426,6 +457,11 @@ impl VmRunner {
         );
         while !self.tm.get_context_should_break(tid) {
             uefi_vm_stage!("[UEFI] run_one_context before dispatch tid={}", tid);
+            #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+            if game.save_manager.sakura_text_jump && self.rewind.before_opcode(tid, game, &mut self.tm)? {
+                self.waiting_for_jump_input = true;
+                break;
+            }
             let result = self.tm.context_dispatch_opcode(tid, game, parser);
             uefi_vm_stage!("[UEFI] run_one_context after dispatch tid={}", tid);
 

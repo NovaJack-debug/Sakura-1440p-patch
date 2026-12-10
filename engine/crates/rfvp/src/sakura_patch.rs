@@ -209,7 +209,7 @@ impl SakuraPatch {
         } else {
             app
         };
-        Ok(app.with_patch_files(vfs, Arc::new(StdDir::new(&self.data)), save_nls, font))
+        Ok(app.with_patch_files(vfs, Arc::new(StdDir::new(&self.data)), self.data.join("rewind-history"), save_nls, font))
     }
 }
 
@@ -273,13 +273,7 @@ fn relocate_appended_targets(code: &mut [u8], operands: &[usize], code_end: usiz
 
 fn apply_text_jump(script: &mut Vec<u8>, code_end: usize) {
     let end = code_end + CAMERA_ROUTINES.len() + WARNING_LENGTH;
-    for (offset, replacement) in jump_delta::EDITS {
-        let target = &mut script[*offset..*offset + replacement.len()];
-        target.copy_from_slice(replacement);
-        if replacement[0] == 0x06 {
-            relocate_appended_targets(target, &[1], code_end);
-        }
-    }
+    // Keep old appended addresses readable for existing save files.
     let mut extra = jump_delta::EXTRA.to_vec();
     relocate_appended_targets(&mut extra, jump_delta::EXTRA_TARGETS, code_end);
     script.splice(end..end, extra);

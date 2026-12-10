@@ -108,7 +108,7 @@ def package(edition, source, launcher, subtitle_helper=None):
     name = f"Sakura1440-{edition}"
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
-    output = dist / f"{name}.zip"
+    output = dist / f"{name}-1.23.zip"
     source_prefix = f"{name}/RFVP-source"
     if edition == "CN" and subtitle_helper is None:
         raise ValueError("The Chinese patch requires the OP subtitle helper.")
