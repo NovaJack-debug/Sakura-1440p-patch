@@ -69,3 +69,5 @@ RFVP 修改使用 [MPL 2.0](LICENSE)。使用的第三方代码及相应说明�
 - [FVP 文本回跳补丁](https://github.com/NovaJack-debug/fvp-text-jump)
 
 文字高清化的倍率、纹理尺寸，以及立绘鉴赏的缩放锚点和图层选择，见[渲染实现说明](docs/development.md#文字如何在-1440p-下保持清晰)。
+
+[返回 FVP 补丁项目导航](https://github.com/NovaJack-debug/FVP-Project-Hub)
