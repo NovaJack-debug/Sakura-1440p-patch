@@ -58,7 +58,7 @@ def prepare(destination, archive_path, edition):
             copyfile(changed, output)
     if edition == "JP":
         subprocess.run(
-            ["git", "-c", "core.autocrlf=false", "apply", str(ROOT / "patches" / "ja-jp.patch")],
+            ["git", "-c", "core.autocrlf=false", "apply", "--ignore-space-change", str(ROOT / "patches" / "ja-jp.patch")],
             cwd=destination, check=True,
         )
 
@@ -108,7 +108,7 @@ def package(edition, source, launcher, subtitle_helper=None):
     name = f"Sakura1440-{edition}"
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
-    output = dist / f"{name}-1.23.zip"
+    output = dist / f"{name}-1.24.zip"
     source_prefix = f"{name}/RFVP-source"
     if edition == "CN" and subtitle_helper is None:
         raise ValueError("The Chinese patch requires the OP subtitle helper.")

@@ -6191,6 +6191,7 @@ dependencies = [
  "web-sys",
  "web-time 1.1.0",
  "wgpu 0.19.4",
+ "windows 0.54.0",
  "winit 0.30.13",
  "wmv-decoder",
  "zlib-rs",

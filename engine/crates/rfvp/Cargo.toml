@@ -349,5 +349,8 @@ ndk-context = { version = "0.1.1", optional = true }
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
 egui-wgpu = { version = "0.27.2", optional = true }
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.54", features = ["Win32_Foundation", "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_EnhancedStorage", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
+
 [profile.test]
 inherits = "release"

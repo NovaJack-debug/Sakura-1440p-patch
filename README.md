@@ -4,15 +4,19 @@
 
 为《樱花萌放。》（さくら、もゆ。）提供 Windows 64 位的 2560 × 1440 内部渲染。补丁以 RFVP 为基础，支持日文原版、萌译汉化 v0.1.8+HS 和萌译汉化 v0.2.0_0222_fix1。
 
+## 1.24 更新
+
+日文原版和两版汉化共用新的正文绘制方式。带描边的正文略微放大，浅色文字增加细暗边和右下阴影，保留角色原有描边颜色。立绘鉴赏新增 Q / E 旋转。窗口标题栏和任务栏使用游戏目录中 Sakura.exe 的原版图标。请保留该文件。[实现原理](docs/development.md#124-正文与立绘旋转)
+
 ## 下载和使用
 
-日文版和汉化通用版见 [1.23 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.23)。三版全解锁存档见 [1.11 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.11)。
+日文版和汉化通用版见 [1.24 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.24)。三版全解锁存档见 [1.11 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.11)。
 
 | 下载包 | 游戏版本 | 启动器旁的存档目录 |
 | --- | --- | --- |
-| `Sakura1440-JP-1.23.zip` | 日文原版 | `Japanese/save` |
-| `Sakura1440-CN-1.23.zip` | Windows 汉化 v0.1.8+HS | `Chinese/save` |
-| `Sakura1440-CN-1.23.zip` | Windows 汉化 v0.2.0_0222_fix1 | `Chinese-v020/save` |
+| `Sakura1440-JP-1.24.zip` | 日文原版 | `Japanese/save` |
+| `Sakura1440-CN-1.24.zip` | Windows 汉化 v0.1.8+HS | `Chinese/save` |
+| `Sakura1440-CN-1.24.zip` | Windows 汉化 v0.2.0_0222_fix1 | `Chinese-v020/save` |
 
 1. 将 ZIP 内的整个文件夹解压到包含 `Sakura.hcb` 的游戏目录。
 2. 运行解压后文件夹内的启动器。日文与汉化版可同时安装。
@@ -32,7 +36,7 @@
 
 ## 立绘鉴赏操作演示
 
-进入 **ALBUM → BUSTSHOT MODE**，选中小黑。把指针放在人物附近，向下滚动滚轮就能从半身缩到全身。按住鼠标中键向左下方拖动，小黑会跟着移动，背景和菜单留在原位。按 **Home** 可恢复第一张图的构图。
+进入 **ALBUM → BUSTSHOT MODE**，选中小黑。把指针放在人物附近，向下滚动滚轮就能从半身缩到全身。按住鼠标中键向左下方拖动，小黑会跟着移动，背景和菜单留在原位。把指针移到旋转中心，按 **Q** 逆时针或 **E** 顺时针旋转，每次 5°，可长按。按 **Home** 可同时恢复初始角度、大小和位置。
 
 | 默认构图 | 滚轮缩小 | 保持缩放比例，中键拖动 |
 | --- | --- | --- |
@@ -41,7 +45,7 @@
 ## 主要功能
 
 - 2560 × 1440 的内部渲染，支持高分辨率文字、立绘和 CG。窗口大小沿用游戏设定。
-- ALBUM → BUSTSHOT MODE 支持用滚轮围绕指针缩放人物（12.5%～400%），按住中键拖动，按 Home 恢复默认构图。
+- ALBUM → BUSTSHOT MODE 支持用滚轮围绕指针缩放人物（12.5%～400%），按住中键拖动，Q / E 旋转，按 Home 恢复默认构图。
 - 修复 LOG 回跳后镜头距离变化的问题。更新后新生成的回跳点会保存镜头位置和运动进度。
 - 修复 CG 自动及手动缩放时的短暂重影，优化 CG 解码和遮罩转场。
 - 修复全屏片头被裁切的问题，改善 OP1 和 OP2 的 WMV 解码缓冲。

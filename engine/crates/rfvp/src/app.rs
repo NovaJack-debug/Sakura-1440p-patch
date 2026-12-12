@@ -132,6 +132,10 @@ struct WindowedRestoreState {
     pos: Option<PhysicalPosition<i32>>,
 }
 
+#[cfg(windows)]
+#[path = "game_icon.rs"]
+mod game_icon;
+
 pub struct App {
     config: AppConfig,
     game_data: Arc<RwLock<Box<GameData>>>,
@@ -152,6 +156,8 @@ pub struct App {
 
     // WindowMode support
     windowed_restore: Option<WindowedRestoreState>,
+    #[cfg(windows)]
+    _game_icons: Option<game_icon::GameIcons>,
     last_fullscreen_flag: i32,
 
     render_target: RenderTarget,
@@ -2711,11 +2717,22 @@ impl AppBuilder {
             .clone()
             .ok_or_else(|| anyhow::anyhow!("The window configuration has not been found"))?;
 
+        #[cfg(windows)]
+        let visible = wc.visibility;
         let window_builder: WindowAttributes = wc.into(&self.config);
+        #[cfg(windows)]
+        let window_builder = window_builder.with_visible(false);
         let window = event_loop
             .create_window(window_builder)
             .context("An error occured while building the main game window")?;
 
+        #[cfg(windows)]
+        let game_icons = game_icon::GameIcons::load();
+        #[cfg(windows)]
+        {
+            if let Some(icons) = &game_icons { icons.apply(&window); }
+            window.set_visible(visible);
+        }
         let window = Arc::new(window);
 
         // WindowMode(3) in the original engine reflects whether an exact game-resolution
@@ -2948,6 +2965,8 @@ impl AppBuilder {
                 ptr::addr_of_mut!((*p).native_scale_factor).write(window.scale_factor());
                 ptr::addr_of_mut!((*p).pump_mode).write(false);
                 ptr::addr_of_mut!((*p).windowed_restore).write(None);
+                #[cfg(windows)]
+                ptr::addr_of_mut!((*p)._game_icons).write(game_icons);
                 ptr::addr_of_mut!((*p).last_fullscreen_flag).write(1);
 
                 ptr::addr_of_mut!((*p).vm_worker).write(vm_worker);

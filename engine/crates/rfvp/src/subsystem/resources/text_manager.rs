@@ -2210,6 +2210,7 @@ impl TextItem {
         let mut rect = RectI32 { x, y, w, h };
         let r = Self::gdi_effect_units_to_pixels(outline);
         if r > 0 {
+            let r = r + 1;
             rect = RectI32 {
                 x: rect.x - r,
                 y: rect.y - r,
@@ -2217,7 +2218,8 @@ impl TextItem {
                 h: rect.h + r * 2,
             };
         }
-        let d = Self::gdi_effect_units_to_pixels(shadow_dist);
+        // Include the two extra backing pixels of contrast rim in reveal bounds.
+        let d = Self::gdi_effect_units_to_pixels(shadow_dist).max(if r > 0 { r + 2 } else { 0 });
         if d > 0 {
             rect = rect.union(RectI32 {
                 x: x + d,
@@ -2388,6 +2390,23 @@ impl TextItem {
             return adv;
         }
 
+        // Place the dark rim behind the script's colored outline. A shadow
+        // smaller than that outline would be completely hidden by it.
+        let rim = Self::gdi_effect_units_to_pixels(outline);
+        if rim > 0 && size >= 50.0 && color.get_r().min(color.get_g()).min(color.get_b()) >= 200 {
+            let mut ink = ColorItem::black();
+            let edge = rim + 1;
+            let diag = (edge * 7 + 5) / 10;
+            let d = rim + 2;
+            // Half a logical pixel around light strokes, a full pixel on the
+            // shadow side. Keep the script's original border on top.
+            ink.set_a((color.get_a() as u16 * 7 / 10) as u8);
+            for (dx, dy) in [(-edge, 0), (0, -edge), (-diag, -diag), (diag, -diag),
+                             (-diag, diag), (d, 1), (1, d), (edge, edge)] {
+                Self::draw_glyph_mask(buf, bw, bh, gx + dx, gy + dy,
+                    &bitmap, metrics.width, metrics.height, &ink, clip_max_x);
+            }
+        }
         let shadow_px = Self::gdi_effect_units_to_pixels(shadow_dist);
         if shadow_px > 0 {
             Self::draw_glyph_mask(
@@ -2720,7 +2739,15 @@ impl TextItem {
         // whatever the script asks for.
         #[cfg(feature = "psx")]
         let (main_size, ruby_size) = (crate::font::psx_cell() as f32, crate::font::psx_cell() as f32);
-        let main_draw_size = main_size * render_scale;
+        // Only enlarge outlined dialogue at rasterization time. The logical
+        // advances, wrap width, ruby, and small font-menu samples stay unchanged.
+        let boost = if render_scale >= 1.5 && main_size >= 26.0 && self.outline_size1 > 0 {
+            (main_size * 0.09).min(3.0)
+        } else {
+            0.0
+        };
+        let main_draw_size = (main_size + boost) * render_scale;
+        let inset = (boost * render_scale * 0.5).round() as i32;
         let ruby_draw_size = ruby_size * render_scale;
         let draw_outline1 = Self::scale_len_u8(self.outline_size1, render_scale);
         let draw_outline2 = Self::scale_len_u8(self.outline_size2, render_scale);
@@ -2839,8 +2866,8 @@ impl TextItem {
                                 self.outline_size1,
                                 self.shadow_distance,
                             );
-                            let draw_x = Self::scale_pos_i32(unit_x, render_scale);
-                            let draw_cell_top = Self::scale_pos_i32(pen_y, render_scale);
+                            let draw_x = Self::scale_pos_i32(unit_x, render_scale) - inset;
+                            let draw_cell_top = Self::scale_pos_i32(pen_y, render_scale) - inset;
                             let draw_y = Self::baseline_from_cell_top(
                                 &main_fonts,
                                 main_draw_size,
@@ -2917,8 +2944,8 @@ impl TextItem {
                     // effects and already includes `main_gap_x`; reuse it instead
                     // of measuring (and re-rasterizing) the glyph a second time.
                     let logical_adv = item_adv - self.main_gap_x as i32;
-                    let draw_x = Self::scale_pos_i32(pen_x, render_scale);
-                    let draw_cell_top = Self::scale_pos_i32(pen_y, render_scale);
+                    let draw_x = Self::scale_pos_i32(pen_x, render_scale) - inset;
+                    let draw_cell_top = Self::scale_pos_i32(pen_y, render_scale) - inset;
                     let draw_y = Self::baseline_from_cell_top(
                         &main_fonts,
                         main_draw_size,
@@ -3000,8 +3027,8 @@ impl TextItem {
                             self.outline_size1,
                             self.shadow_distance,
                         );
-                        let draw_x = Self::scale_pos_i32(pen_x, render_scale);
-                        let draw_cell_top = Self::scale_pos_i32(pen_y, render_scale);
+                        let draw_x = Self::scale_pos_i32(pen_x, render_scale) - inset;
+                        let draw_cell_top = Self::scale_pos_i32(pen_y, render_scale) - inset;
                         let draw_y = Self::baseline_from_cell_top(
                             &main_fonts,
                             main_draw_size,
