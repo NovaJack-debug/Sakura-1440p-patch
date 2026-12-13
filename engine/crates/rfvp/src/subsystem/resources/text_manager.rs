@@ -1,3 +1,6 @@
+#[cfg(all(windows, not(feature = "no_std"), not(feature = "old_school")))]
+#[path = "system_faces.rs"]
+mod system_faces;
 #[cfg(feature = "no_std")]
 use alloc::{
     boxed::Box,
@@ -638,7 +641,11 @@ fn font_name_record_score(
 
 #[cfg(not(feature = "no_std"))]
 fn extract_font_face_name(bytes: &[u8]) -> Option<String> {
-    let face_off = font_face_table_offset(bytes)?;
+    extract_family(bytes, font_face_table_offset(bytes)?)
+}
+
+#[cfg(not(feature = "no_std"))]
+fn extract_family(bytes: &[u8], face_off: usize) -> Option<String> {
     let (name_off, name_len) = find_sfnt_table(bytes, face_off, b"name")?;
     let name_end = name_off.checked_add(name_len)?;
     let count = read_be_u16(bytes, name_off.checked_add(2)?)? as usize;
@@ -657,7 +664,7 @@ fn extract_font_face_name(bytes: &[u8]) -> Option<String> {
         let len = read_be_u16(bytes, rec.checked_add(8)?)? as usize;
         let off = read_be_u16(bytes, rec.checked_add(10)?)? as usize;
         let score = font_name_record_score(name_id, platform_id, encoding_id, language_id);
-        if score < best_score {
+        if score < 0 || score < best_score {
             continue;
         }
         let start = string_base.checked_add(off)?;
@@ -693,6 +700,8 @@ pub struct FontEnumerator {
 
     // User-loaded fonts list, 0-based id: 0..fonts.len().
     fonts: Vec<LoadedFont>,
+    #[cfg(all(windows, not(feature = "no_std"), not(feature = "old_school")))]
+    menu_faces: Vec<system_faces::Face>,
     // Hidden OS CJK fallbacks used only when the requested/game font lacks a glyph.
     system_fallback_fonts: Vec<LoadedFont>,
     system_fallback_scan_done: bool,
@@ -738,6 +747,8 @@ impl FontEnumerator {
             sys_ms_pgothic: mspgothic,
             sys_ms_pmincho: mspmincho,
             fonts: vec![],
+            #[cfg(all(windows, not(feature = "no_std"), not(feature = "old_school")))]
+            menu_faces: Vec::new(),
             system_fallback_fonts: vec![],
             system_fallback_scan_done: false,
             system_fallback_enabled: false,
@@ -788,7 +799,26 @@ impl FontEnumerator {
     }
 
     #[cfg(all(windows, feature = "gpu-render", not(feature = "old_school")))]
-    pub(crate) fn load_sakura_font_choices(&mut self, default_font: &Path) {
+    pub(crate) fn load_sakura_font_choices(&mut self, default_font: Option<&Path>) {
+        // Keep existing private font IDs and CN legacy menu indices stable.
+        let saved_name = self.current_font_name.clone();
+        let saved_id = self.system_fontface_id;
+        if let Some(path) = default_font { self.load_legacy_choices(path); }
+        self.menu_faces = system_faces::scan(&self.fonts);
+        if let Some(i) = self.menu_faces.iter().position(|f| f.name.eq_ignore_ascii_case(&saved_name)) {
+            if saved_id >= 0 || !saved_name.eq_ignore_ascii_case("MS Gothic") {
+                self.system_fontface_id = (self.fonts.len() + i) as i32;
+                self.current_font_name = self.menu_faces[i].name.clone();
+            }
+        } else if default_font.is_none() && saved_id >= 0 {
+            self.system_fontface_id = self.fonts.iter().position(|f| f.matches_name(&saved_name))
+                .map(|i| i as i32).unwrap_or(FONTFACE_MS_GOTHIC);
+            if self.system_fontface_id == FONTFACE_MS_GOTHIC { self.current_font_name = "MS Gothic".into(); }
+        }
+    }
+
+    #[cfg(all(windows, not(feature = "old_school")))]
+    fn load_legacy_choices(&mut self, default_font: &Path) {
         let default_id = self
             .fonts
             .iter()
@@ -972,7 +1002,14 @@ impl FontEnumerator {
         &self.current_font_name
     }
 
+    #[cfg(all(windows, not(feature = "no_std"), not(feature = "old_school")))]
+    fn menu_face(&self, id: i32) -> Option<&system_faces::Face> {
+        self.menu_faces.get(usize::try_from(id).ok()?.checked_sub(self.fonts.len())?)
+    }
+
     fn current_font_is_user_loaded(&self) -> bool {
+        #[cfg(all(windows, not(feature = "no_std"), not(feature = "old_school")))]
+        if self.menu_face(self.system_fontface_id).is_some() { return true; }
         let cur = self.current_font_name.as_str();
         self.fonts.iter().any(|loaded| {
             loaded.matches_name(cur)
@@ -985,6 +1022,10 @@ impl FontEnumerator {
     }
 
     fn resolve_current_font(&self) -> Font {
+        #[cfg(all(windows, not(feature = "no_std"), not(feature = "old_school")))]
+        if let Some(face) = self.menu_face(self.system_fontface_id) {
+            if let Some(font) = face.font() { return font; }
+        }
         let cur = self.current_font_name.as_str();
         if cur.eq_ignore_ascii_case("MS Gothic") || cur.eq_ignore_ascii_case("ＭＳ ゴシック")
         {
@@ -1038,6 +1079,8 @@ impl FontEnumerator {
             FONTFACE_MS_PGOTHIC => self.sys_ms_pgothic.clone(),
             FONTFACE_MS_PMINCHO => self.sys_ms_pmincho.clone(),
             _ if id >= 0 => {
+                #[cfg(all(windows, not(feature = "no_std"), not(feature = "old_school")))]
+                if let Some(font) = self.menu_face(id).and_then(|face| face.font()) { return font; }
                 let idx = id as usize;
                 if idx >= self.fonts.len() {
                     self.default_font.clone()
@@ -1093,6 +1136,13 @@ impl FontEnumerator {
         fallbacks.push(self.sys_ms_mincho.clone());
         fallbacks.push(self.sys_ms_pgothic.clone());
         fallbacks.push(self.sys_ms_pmincho.clone());
+        // Preserve the Japanese primary, but cover Chinese font names in its menu.
+        #[cfg(all(windows, not(feature = "no_std"), not(feature = "old_school")))]
+        if let Some(font) = self.menu_faces.iter()
+            .find(|f| f.name.eq_ignore_ascii_case("Microsoft YaHei"))
+            .and_then(|f| f.font()) {
+            fallbacks.push(font);
+        }
         FontFallbackSet::new(primary, preferred_cjk, fallbacks)
     }
 
@@ -1110,6 +1160,8 @@ impl FontEnumerator {
             FONTFACE_MS_PGOTHIC => Some("MS PGothic".to_string()),
             FONTFACE_MS_PMINCHO => Some("MS PMincho".to_string()),
             _ if id >= 0 => {
+                #[cfg(all(windows, not(feature = "no_std"), not(feature = "old_school")))]
+                if let Some(face) = self.menu_face(id) { return Some(face.name.clone()); }
                 let idx = id as usize;
                 if idx >= self.fonts.len() {
                     None
@@ -1122,14 +1174,17 @@ impl FontEnumerator {
     }
 
     pub fn get_font_count(&self) -> i32 {
-        self.fonts.len() as i32
+        let count = self.fonts.len();
+        #[cfg(all(windows, not(feature = "no_std"), not(feature = "old_school")))]
+        let count = count + self.menu_faces.len();
+        count as i32
     }
 
     pub fn is_valid_fontface_id(&self, id: i32) -> bool {
         match id {
             FONTFACE_CURRENT | FONTFACE_MS_GOTHIC | FONTFACE_MS_MINCHO | FONTFACE_MS_PGOTHIC
             | FONTFACE_MS_PMINCHO => true,
-            _ if id >= 0 => (id as usize) < self.fonts.len(),
+            _ if id >= 0 => id < self.get_font_count(),
             _ => false,
         }
     }
@@ -1888,6 +1943,7 @@ impl TextItem {
         main_slot: u8,
         ruby_slot: u8,
         item: &FontItem,
+        gap: i32,
     ) -> i32 {
         match item {
             FontItem::Font(ch) => {
@@ -1899,7 +1955,7 @@ impl TextItem {
                     *ch,
                     self.outline_size1,
                     self.shadow_distance,
-                ) + self.main_gap_x as i32
+                ) + gap
             }
             FontItem::RubyFont(ruby, base) => {
                 let mut base_adv = 0i32;
@@ -1912,7 +1968,7 @@ impl TextItem {
                         *ch,
                         self.outline_size1,
                         self.shadow_distance,
-                    ) + self.main_gap_x as i32;
+                    ) + gap;
                 }
                 if self.ruby_text_mode == 2 {
                     let mut ruby_adv = 0i32;
@@ -1941,7 +1997,7 @@ impl TextItem {
                     s,
                     self.outline_size1,
                     self.shadow_distance,
-                ) + self.main_gap_x as i32
+                ) + gap
             }
             FontItem::Wait(_) => 0,
         }
@@ -2705,6 +2761,16 @@ impl TextItem {
     }
 
     fn rasterize_full(&mut self, fonts: &FontEnumerator, gaiji: &GaijiManager) -> Result<()> {
+        // Only Sakura dialogue, full-page narration and the five LOG surfaces.
+        // The font picker and name plates have separate spacing rules.
+        let gap = match (self.w, self.h, self.text_size1, self.main_gap_x) {
+            (851, 150, 33, -5) | (830, 360, 33, -5) | (800, 120, 30, -4) => 0,
+            _ => i32::from(self.main_gap_x),
+        };
+        self.rasterize_page(fonts, gaiji, gap, self.text_size1)
+    }
+
+    fn rasterize_page(&mut self, fonts: &FontEnumerator, gaiji: &GaijiManager, gap: i32, size: u8) -> Result<()> {
         if !self.loaded {
             return Ok(());
         }
@@ -2725,10 +2791,10 @@ impl TextItem {
 
         let render_scale = self.effective_render_scale();
 
-        let main_size = if self.text_size1 == 0 {
+        let main_size = if size == 0 {
             16.0
         } else {
-            self.text_size1 as f32
+            size as f32
         };
         let ruby_size = if self.text_size2 == 0 {
             (main_size * 0.6).max(8.0)
@@ -2820,6 +2886,7 @@ impl TextItem {
                         main_slot,
                         ruby_slot,
                         &item_for_measure,
+                        gap,
                     );
                     if self.should_wrap_before_item(pen_x, line_has_any, item_adv, None) {
                         pen_x = self.line_start_x as i32;
@@ -2853,7 +2920,7 @@ impl TextItem {
                             self.outline_size1,
                             self.shadow_distance,
                         );
-                        pen_x += adv + self.main_gap_x as i32;
+                        pen_x += adv + gap;
                     } else {
                         let mut unit_x = pen_x;
                         for ch in s.chars() {
@@ -2906,7 +2973,7 @@ impl TextItem {
                             ));
                             unit_x += logical_adv;
                         }
-                        pen_x = unit_x + self.main_gap_x as i32;
+                        pen_x = unit_x + gap;
                     }
                     queue_reveal_rect(
                         &mut reveal_queue,
@@ -2934,6 +3001,7 @@ impl TextItem {
                         main_slot,
                         ruby_slot,
                         &item_for_measure,
+                        gap,
                     );
                     if self.should_wrap_before_item(pen_x, line_has_any, item_adv, Some(ch)) {
                         pen_x = self.line_start_x as i32;
@@ -2943,7 +3011,7 @@ impl TextItem {
                     // `item_adv` was computed above with the same font, size and
                     // effects and already includes `main_gap_x`; reuse it instead
                     // of measuring (and re-rasterizing) the glyph a second time.
-                    let logical_adv = item_adv - self.main_gap_x as i32;
+                    let logical_adv = item_adv - gap;
                     let draw_x = Self::scale_pos_i32(pen_x, render_scale) - inset;
                     let draw_cell_top = Self::scale_pos_i32(pen_y, render_scale) - inset;
                     let draw_y = Self::baseline_from_cell_top(
@@ -2982,7 +3050,7 @@ impl TextItem {
                         draw_outline1,
                         draw_shadow,
                     );
-                    pen_x += logical_adv + self.main_gap_x as i32;
+                    pen_x += logical_adv + gap;
                     queue_reveal_rect(
                         &mut reveal_queue,
                         &mut total_required_units,
@@ -3002,6 +3070,7 @@ impl TextItem {
                         main_slot,
                         ruby_slot,
                         &item_for_measure,
+                        gap,
                     );
                     if self.should_wrap_before_item(
                         pen_x,
@@ -3065,8 +3134,8 @@ impl TextItem {
                             draw_outline1,
                             draw_shadow,
                         ));
-                        pen_x += logical_adv + self.main_gap_x as i32;
-                        base_total_adv += logical_adv + self.main_gap_x as i32;
+                        pen_x += logical_adv + gap;
+                        base_total_adv += logical_adv + gap;
                     }
 
                     let ruby_cell_top = pen_y - ruby_block_h;
@@ -3146,6 +3215,12 @@ impl TextItem {
             }
         }
 
+        // Retry locally before publishing the reveal queue. Preserve script
+        // properties across pages, font changes and save/restore.
+        if gap != i32::from(self.main_gap_x) && size > 22 && pen_y + i32::from(size) > i32::from(self.h) {
+            drop(full_buffer);
+            return self.rasterize_page(fonts, gaiji, gap, size - 2);
+        }
         self.total_chars = total_required_units.max(0) as usize;
         if self.speed == 0 {
             self.visible_chars = self.total_chars;
@@ -4157,4 +4232,51 @@ mod font_enumerator_tests {
 
         assert_eq!(fonts.add_font_file(&dir.join("missing.ttf")), None);
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn sakura_text_spacing() {
+    let Ok(dir) = std::env::var("SAKURA_LAYOUT_SAVE") else { return };
+    let mut fonts = FontEnumerator::new();
+    if let Ok(path) = std::env::var("SAKURA_LAYOUT_FONT") {
+        let id = fonts.add_font_file(Path::new(&path)).unwrap();
+        fonts.set_forced_font(Some(id));
+    }
+    let gaiji = GaijiManager::new();
+    let mut count = 0;
+    for file in std::fs::read_dir(dir).unwrap().flatten() {
+        if !file.file_name().to_string_lossy().starts_with("rfvp_s") { continue; }
+        let bytes = std::fs::read(file.path()).unwrap();
+        let Ok(Some(state)) = crate::subsystem::save_state::try_decode_state_chunk_v1(&bytes) else { continue };
+        for t in &state.motion.text_manager.items {
+            if !matches!((t.w,t.h,t.text_size1,t.main_gap_x), (851,150,33,-5)|(830,360,33,-5)|(800,120,30,-4)) { continue; }
+            if count > 0 && t.content_text.is_empty() && t.w != 800 { continue; }
+            let mut item = TextItem::new();
+            item.apply_snapshot_v1(t);
+            item.loaded = true;
+            item.speed = 1;
+            item.set_render_scale(2.0);
+            let text = "春".repeat(if t.w == 800 { 50 } else { 80 });
+            for sample in ["春春春春春", &text] {
+                item.parse_content_text(sample);
+                item.rasterize_full(&fonts, &gaiji).unwrap();
+                assert_eq!(item.reveal_queue.len(), sample.chars().count(), "width {}",t.w);
+                assert!(item.reveal_queue.iter().all(|q| q.rect.bottom() < item.surface_height_px as i32), "bottom {}",t.w);
+                if sample.len() == 15 {
+                    let pitch = item.reveal_queue[4].rect.x - item.reveal_queue[0].rect.x;
+                    item.rasterize_page(&fonts, &gaiji, t.main_gap_x.into(),t.text_size1).unwrap();
+                    assert!(pitch > item.reveal_queue[4].rect.x - item.reveal_queue[0].rect.x);
+                }
+            }
+            if !t.content_text.is_empty() {
+                item.parse_content_text(&t.content_text);
+                item.rasterize_full(&fonts, &gaiji).unwrap();
+                assert!(!item.reveal_queue.is_empty());
+            }
+            count += 1;
+        }
+    }
+    println!("tested {count} layouts");
+    assert!(count > 0);
 }

@@ -2796,8 +2796,8 @@ impl AppBuilder {
             if let Some(nls) = self.patch_save_nls {
                 self.world.nls = nls;
             }
-            if let Some(path) = self.patch_font {
-                self.world.fontface_manager.load_sakura_font_choices(&path);
+            if self.patch_save_nls.is_some() {
+                self.world.fontface_manager.load_sakura_font_choices(self.patch_font.as_deref());
             }
         }
 

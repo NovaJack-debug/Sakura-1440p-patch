@@ -82,3 +82,16 @@ python .\tools\build.py --edition JP --prepare-only
 ### Windows 游戏图标
 
 [game_icon.rs](../engine/crates/rfvp/src/game_icon.rs) 从脚本根目录的 Sakura.exe 提取第一组大小图标。窗口显示前先用 WM_SETICON 设置窗口图标，再由 Explorer 使用窗口属性中的原版图标路径、当前启动器命令和版本专属 AppUserModelID。日文和汉化启动器分别分组。图标句柄随窗口保留，原版程序缺失时使用默认图标。补丁不会启动或改写原版 EXE。
+
+
+## 1.25 系统字体菜单
+
+[system_faces.rs](../engine/crates/rfvp/src/subsystem/resources/system_faces.rs) 读取 Windows Fonts 目录、当前用户的 Microsoft/Windows/Fonts 目录和 HKLM、HKCU 字体注册项。字体扫描在播放器内完成，无需启动 PowerShell 或 Python。读取 OpenType 名称表，优先采用排印字族名。按字族名去重，用 OS/2 表中的字重与 400 的距离排序，斜体另加 1000。TTC 的每个字面使用原文件和集合索引，不单独导出字体。扫描时只保留新增候选的元数据，实际渲染时再载入并缓存。
+
+[文字管理器](../engine/crates/rfvp/src/subsystem/resources/text_manager.rs) 保留游戏私有字体和中文版原有候选的编号，然后追加新字族。读取全局设置后按名称匹配，避免新增字体导致原有选择跟着序号移动。日文版保留 MS Gothic 默认值。字体名称按文本框可用宽度调整字号和间距。可见字符没有字形或轮廓时逐字回退，保留空白字符。游戏内菜单按字族而非字体文件计数，实际数量取决于本机安装情况。
+
+### 正文间距与 Ctrl 快进语音
+
+text_manager.rs 根据文本框宽高、字号和脚本字距识别普通正文（851×150）、大段叙述（830×360）和 LOG（800×120）。将额外字距由 −5 或 −4 调整为 0，测量、换行、注音底字和逐字显示采用相同排版。末行超出高度时，本页字号按 2 像素递减，最低为正文 21、LOG 22。原始字号与字距仍写入存档，下一页重新排版。字体菜单和姓名栏不套用此规则。
+
+vm_runner.rs 每帧读取引擎处理过的 Ctrl 键状态，交给 BGM 与 SE 播放器。audio_player/channels.rs 只识别 voice/ 与 voice2/ 的声音资源。按下时停止该类声音，按住期间跳过播放请求，包括恢复快照时的播放。松开后等待下一次播放请求，不补播被跳过的语音。此状态只在运行时生效，音量设置不变。

@@ -85,6 +85,10 @@ impl VmRunner {
         frame_time_ms: u64,
     ) -> Result<VmTickReport> {
         uefi_vm_stage!("[UEFI] VmRunner::tick entered");
+        use crate::subsystem::resources::input_manager::KeyCode;
+        let skip = game.inputs_manager.get_input_state() & (1u32 << KeyCode::Ctrl as u32) != 0;
+        game.bgm_player.set_voice_skip(skip);
+        game.se_player.set_voice_skip(skip);
         uefi_vm_stage!("[UEFI] VmRunner::tick before process_deferred_text_requests");
         self.process_deferred_text_requests(game);
         uefi_vm_stage!("[UEFI] VmRunner::tick after process_deferred_text_requests");
@@ -553,3 +557,63 @@ impl VmRunner {
 #[cfg(all(test, not(feature = "no_std")))]
 #[path = "vm_runner/tests.rs"]
 mod tests;
+
+#[cfg(all(test, windows))]
+#[test]
+fn sakura_ctrl_skip_voice() {
+        use std::collections::HashSet;
+        use crate::subsystem::resources::input_manager::KeyCode;
+        use anyhow::Result;
+        use crate::host_api::{AudioParams, AudioStreamId};
+        use crate::rfvp_audio::{AudioBackend, AudioManager, SoundSource, Tween};
+        use crate::subsystem::resources::vfs::Vfs;
+        #[derive(Default)]
+        struct Playback(std::sync::Mutex<HashSet<u32>>);
+        impl AudioBackend for Playback {
+            fn load(&self, _: AudioStreamId, _: &SoundSource, _: &Vfs) -> Result<()> { Ok(()) }
+            fn unload(&self, id: AudioStreamId) { self.stop(id, Tween::default()); }
+            fn play(&self, id: AudioStreamId, _: AudioParams, _: Tween, _: &Vfs) -> Result<()> {
+                self.0.lock().unwrap().insert(id.0);
+                Ok(())
+            }
+            fn set_params(&self, _: AudioStreamId, _: AudioParams, _: Tween) {}
+            fn stop(&self, id: AudioStreamId, _: Tween) { self.0.lock().unwrap().remove(&id.0); }
+            fn is_playing(&self, id: AudioStreamId) -> bool { self.0.lock().unwrap().contains(&id.0) }
+            fn set_master_volume(&self, _: f32) {}
+        }
+        let audio = AudioManager::with_backend(Box::<Playback>::default());
+
+        let audio = std::sync::Arc::new(audio);
+        let mut game = GameData::default();
+        game.set_halt(true);
+        game.bgm_player = crate::audio_player::BgmPlayer::new(audio.clone());
+        game.se_player = crate::audio_player::SePlayer::new(audio);
+        let mut runner = VmRunner::new(ThreadManager::new());
+        let mut parser = Parser::default();
+        for (slot, path) in [(1, "bgm/01"), (3, "voice/03000010")] {
+            game.bgm_player.load_named(slot, path, &game.vfs).unwrap();
+            game.bgm_player.play(slot, false, 0.7, 0.5, Tween::default(), &game.vfs).unwrap();
+        }
+        for (slot, path) in [(0, "se_env/01"), (1, "Voice2/012")] {
+            game.se_player.load_named(slot, path, &game.vfs).unwrap();
+            game.se_player.play(slot, false, 0.6, 0.5, Tween::default(), &game.vfs).unwrap();
+        }
+        let saved = game.bgm_player.capture_snapshot_v1();
+        assert!(game.bgm_player.is_playing(3));
+        game.inputs_manager.notify_keycode_down(KeyCode::Ctrl, false);
+        game.inputs_manager.begin_frame();
+        runner.tick(&mut game, &mut parser, 16).unwrap();
+        assert!(!game.bgm_player.is_playing(3) && !game.se_player.is_playing(1));
+        game.bgm_player.apply_snapshot_v1(&saved, &game.vfs).unwrap();
+        for _ in 0..64 {
+            game.bgm_player.play(3, false, 0.7, 0.5, Tween::default(), &game.vfs).unwrap();
+            assert!(!game.bgm_player.is_playing(3));
+        }
+        assert!(game.bgm_player.is_playing(1) && game.se_player.is_playing(0));
+        game.inputs_manager.notify_keycode_up(KeyCode::Ctrl);
+        game.inputs_manager.begin_frame();
+        runner.tick(&mut game, &mut parser, 16).unwrap();
+        assert!(!game.bgm_player.is_playing(3));
+        game.bgm_player.play(3, false, 0.7, 0.5, Tween::default(), &game.vfs).unwrap();
+        assert!(game.bgm_player.is_playing(3));
+}

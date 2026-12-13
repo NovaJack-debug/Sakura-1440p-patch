@@ -117,7 +117,7 @@ impl SakuraPatch {
             (0x8000, "SakuraCurrentFontLabel", &[0x923c2, 0x9477d]),
             (0x8001, "SakuraFontChoiceLabel", &[0x9543e]),
         ];
-        if translations.is_some() {
+        {
             for (id, _, sites) in font_labels {
                 for &site in sites {
                     ensure!(script[site..site + 3] == [0x03, 0x7b, 0], "字体选择脚本不匹配");
@@ -129,7 +129,7 @@ impl SakuraPatch {
         set_base_path(base);
         set_hcb_root_path(base);
         let mut parser = Parser::from_bytes(script, Nls::ShiftJIS)?;
-        if translations.is_some() {
+        {
             for (id, name, _) in font_labels {
                 ensure!(
                     parser.syscalls.insert(id.into(), Syscall { args: 2, name: name.into() }).is_none(),
