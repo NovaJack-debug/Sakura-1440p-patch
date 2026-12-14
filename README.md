@@ -4,6 +4,15 @@
 
 为《樱花萌放。》（さくら、もゆ。）提供 Windows 64 位的 2560 × 1440 内部渲染。补丁以 RFVP 为基础，支持日文原版、萌译汉化 v0.1.8+HS 和萌译汉化 v0.2.0_0222_fix1。
 
+## 1.26 更新
+
+- 在游戏内按 **Alt + ↑ / ↓** 调整字号，范围 60%～150%，每次 5%。按 **Alt + 主键盘 0** 恢复 100%。姓名、正文和 LOG 跟随设置，长姓名和长段落会按可用空间临时缩小。
+- 默认开启自适应阴影。每个普通字按文本框与背景合成后的亮度调整阴影，边缘采用平滑滤波。按 **Alt + S** 切换原始样式、固定增强和自适应阴影。
+- 注释跟随本页实际字号缩放，同组注释优先用同一种字体，减少字体回退造成的大小差异。
+- 日文版和两种汉化版本分别保存阅读设置。升级时保留对应版本的存档和回跳历史。
+
+[完整更新日志](CHANGELOG.md) · [自适应文字实现原理](docs/development.md#126-自适应文字)
+
 ## 1.25 更新
 
 - 中日文版都能在游戏设置中选择 Windows 系统字体和当前用户安装的字体。支持 TTF、OTF、TTC，同一家族优先显示常规字重。安装新字体后请重启游戏。个别字符缺失时自动换用备用字体。
@@ -12,19 +21,15 @@
 
 [字体、排版和语音实现说明](docs/development.md#125-系统字体菜单)
 
-## 1.24 更新
-
-日文原版和两版汉化共用新的正文绘制方式。带描边的正文略微放大，浅色文字增加细暗边和右下阴影，保留角色原有描边颜色。立绘鉴赏新增 Q / E 旋转。窗口标题栏和任务栏使用游戏目录中 Sakura.exe 的原版图标。请保留该文件。[实现原理](docs/development.md#124-正文与立绘旋转)
-
 ## 下载和使用
 
-日文版和汉化通用版见 [1.25 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.25)。三版全解锁存档见 [1.11 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.11)。
+日文版和汉化通用版见 [1.26 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.26)。三版全解锁存档见 [1.11 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.11)。
 
 | 下载包 | 游戏版本 | 启动器旁的存档目录 |
 | --- | --- | --- |
-| `Sakura1440-JP-1.25.zip` | 日文原版 | `Japanese/save` |
-| `Sakura1440-CN-1.25.zip` | Windows 汉化 v0.1.8+HS | `Chinese/save` |
-| `Sakura1440-CN-1.25.zip` | Windows 汉化 v0.2.0_0222_fix1 | `Chinese-v020/save` |
+| `Sakura1440-JP-1.26.zip` | 日文原版 | `Japanese/save` |
+| `Sakura1440-CN-1.26.zip` | Windows 汉化 v0.1.8+HS | `Chinese/save` |
+| `Sakura1440-CN-1.26.zip` | Windows 汉化 v0.2.0_0222_fix1 | `Chinese-v020/save` |
 
 1. 将 ZIP 内的整个文件夹解压到包含 `Sakura.hcb` 的游戏目录。
 2. 运行解压后文件夹内的启动器。日文与汉化版可同时安装。

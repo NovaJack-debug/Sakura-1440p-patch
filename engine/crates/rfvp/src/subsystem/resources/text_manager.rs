@@ -340,6 +340,18 @@ impl FontFallbackSet {
         }
     }
 
+    // Prefer one face for a whole annotation. In particular, a Japanese face
+    // may cover only the second character of a simplified Chinese gloss.
+    fn ruby_face(&self, chars: &[char], main: &Self) -> Option<Self> {
+        let covers = |font: &Font| chars.iter().all(|&c| c.is_whitespace() || font.has_glyph(c));
+        if covers(&self.primary) { return None; }
+        std::iter::once(&main.primary)
+            .chain(self.preferred_cjk.iter())
+            .chain(self.fallbacks.iter())
+            .find(|font| covers(font))
+            .map(|font| Self::new(font.clone(),Vec::new(),Vec::new()))
+    }
+
     fn primary(&self) -> &Font {
         &self.primary
     }
@@ -1393,6 +1405,7 @@ pub struct TextItem {
     // into an already submitted texture; it does not rebuild the visible surface from column 0
     // every tick. Keep the fully rasterized sentence and the reveal queue here so reveal ticks can
     // append only the delta.
+    pub(crate) glyph_cells: Vec<[f32;6]>,
     full_buffer: Vec<u8>,
     reveal_queue: Vec<RevealQueueItem>,
     applied_visible_chars: usize,
@@ -1403,7 +1416,44 @@ pub struct TextItem {
     sync_wait_active: bool,
 }
 
+// Process-local preferences are independent of script state and rewind snapshots.
+static READING: std::sync::OnceLock<std::sync::atomic::AtomicU16> = std::sync::OnceLock::new();
+pub(crate) static READING_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+fn preference() -> &'static std::sync::atomic::AtomicU16 {
+    READING.get_or_init(|| {
+        let mut value = 612; // 100%, adaptive
+        if let Some(data) = READING_FILE.get().and_then(|path|std::fs::read_to_string(path).ok()) {
+            if let Some((a,b)) = data.trim().split_once(' ') {
+                if let (Ok(p @ 60..=150),Ok(m @ 0..=2)) = (a.parse::<u16>(),b.parse::<u16>()) {
+                    value = p | (m << 8);
+                }
+            }
+        }
+        std::sync::atomic::AtomicU16::new(value)
+    })
+}
+pub fn reading() -> (u8,u8) {
+    let v = preference().load(std::sync::atomic::Ordering::Relaxed);
+    (v as u8,(v >> 8) as u8)
+}
+fn set_reading(p:u8,m:u8) {
+    preference().store(p as u16 | ((m as u16)<<8),std::sync::atomic::Ordering::Relaxed);
+}
+
 impl TextItem {
+    fn speaker(&self) -> bool {
+        (self.w,self.h,self.text_size1)==(330,99,33)
+    }
+    fn dialogue(&self) -> bool {
+        if self.speaker() { return true; }
+        matches!((self.w,self.h,self.text_size1),(851,150,33)|(830,360,33)|(800,120,30))
+    }
+    pub(crate) fn adaptive_luma(&self) -> Option<f32> {
+        if !self.dialogue() || reading().1 != 2 {return None;}
+        let linear = |v:u8| ((v as f32 / 255.0 + 0.055)/1.055).powf(2.4);
+        Some(0.2126*linear(self.color1.get_r())+0.7152*linear(self.color1.get_g())+0.0722*linear(self.color1.get_b()))
+    }
+
     pub fn new() -> Self {
         Self {
             offset_x: 0,
@@ -1454,6 +1504,7 @@ impl TextItem {
             pending_wait_ms: 0,
             pending_special_wait: false,
             reveal_carry: 0,
+            glyph_cells: Vec::new(),
             full_buffer: vec![],
             reveal_queue: vec![],
             applied_visible_chars: 0,
@@ -1705,6 +1756,7 @@ impl TextItem {
     }
 
     fn release_surfaces(&mut self) {
+        self.glyph_cells.clear();
         self.pixel_buffer = Vec::new();
         self.full_buffer = Vec::new();
         self.surface_origin_x_px = 0;
@@ -2449,7 +2501,7 @@ impl TextItem {
         // Place the dark rim behind the script's colored outline. A shadow
         // smaller than that outline would be completely hidden by it.
         let rim = Self::gdi_effect_units_to_pixels(outline);
-        if rim > 0 && size >= 50.0 && color.get_r().min(color.get_g()).min(color.get_b()) >= 200 {
+        if (!self.dialogue() || reading().1 == 1) && rim > 0 && size >= 50.0 && color.get_r().min(color.get_g()).min(color.get_b()) >= 200 {
             let mut ink = ColorItem::black();
             let edge = rim + 1;
             let diag = (edge * 7 + 5) / 10;
@@ -2767,7 +2819,21 @@ impl TextItem {
             (851, 150, 33, -5) | (830, 360, 33, -5) | (800, 120, 30, -4) => 0,
             _ => i32::from(self.main_gap_x),
         };
-        self.rasterize_page(fonts, gaiji, gap, self.text_size1)
+        let size = if self.dialogue() {
+            ((self.text_size1 as u16 * reading().0 as u16 + 50)/100).min(255) as u8
+        } else { self.text_size1 };
+        let (old,seen,wait)=(self.total_chars,self.visible_chars,self.next_wait_index);
+        let old_wait=self.wait_points.get(wait).map(|v|v.0);
+        self.rasterize_page(fonts,gaiji,gap,size)?;
+        if old>0 && self.speed!=0 {
+            self.visible_chars = ((seen as u64*self.total_chars as u64)/old as u64) as usize;
+            self.next_wait_index=wait.min(self.wait_points.len());
+            if let Some(&(pos,_))=self.wait_points.get(wait) {
+                if old_wait.is_some_and(|p| seen<=p) {self.visible_chars=self.visible_chars.min(pos);}
+            }
+            self.rebuild_visible_surface_from_cache();
+        }
+        Ok(())
     }
 
     fn rasterize_page(&mut self, fonts: &FontEnumerator, gaiji: &GaijiManager, gap: i32, size: u8) -> Result<()> {
@@ -2796,8 +2862,11 @@ impl TextItem {
         } else {
             size as f32
         };
+        // Use the fitted size of this page, not the user's requested percentage.
         let ruby_size = if self.text_size2 == 0 {
             (main_size * 0.6).max(8.0)
+        } else if self.dialogue() {
+            (self.text_size2 as f32 * main_size / self.text_size1.max(1) as f32).round().max(8.0)
         } else {
             self.text_size2 as f32
         };
@@ -2807,7 +2876,7 @@ impl TextItem {
         let (main_size, ruby_size) = (crate::font::psx_cell() as f32, crate::font::psx_cell() as f32);
         // Only enlarge outlined dialogue at rasterization time. The logical
         // advances, wrap width, ruby, and small font-menu samples stay unchanged.
-        let boost = if render_scale >= 1.5 && main_size >= 26.0 && self.outline_size1 > 0 {
+        let boost = if (!self.dialogue() || reading().1 != 0) && render_scale >= 1.5 && main_size >= 26.0 && self.outline_size1 > 0 {
             (main_size * 0.09).min(3.0)
         } else {
             0.0
@@ -2855,7 +2924,9 @@ impl TextItem {
         self.wait_points.clear();
         self.next_wait_index = 0;
 
-        let queue_reveal_rect = |queue: &mut Vec<RevealQueueItem>,
+        let mut centers = Vec::new();
+        let track = self.dialogue() && reading().1 == 2;
+        let mut queue_reveal_rect = |baseline:i32, queue: &mut Vec<RevealQueueItem>,
                                  total_required_units: &mut i64,
                                  bounds: RectI32,
                                  src: &[u8]| {
@@ -2865,6 +2936,9 @@ impl TextItem {
             }
             let logical_cols = Self::logical_cols_from_actual(rect.w, render_scale);
             *total_required_units += logical_cols as i64;
+            if track {
+                centers.push((baseline, rect.x as f32 + rect.w as f32*0.5, rect.y as f32 + rect.h as f32*0.5));
+            }
             queue.push(RevealQueueItem { rect, logical_cols });
         };
 
@@ -2975,7 +3049,7 @@ impl TextItem {
                         }
                         pen_x = unit_x + gap;
                     }
-                    queue_reveal_rect(
+                    queue_reveal_rect(pen_y,
                         &mut reveal_queue,
                         &mut total_required_units,
                         item_bounds,
@@ -3051,7 +3125,7 @@ impl TextItem {
                         draw_shadow,
                     );
                     pen_x += logical_adv + gap;
-                    queue_reveal_rect(
+                    queue_reveal_rect(pen_y,
                         &mut reveal_queue,
                         &mut total_required_units,
                         bounds,
@@ -3060,6 +3134,8 @@ impl TextItem {
                     line_has_any = true;
                 }
                 FontItem::RubyFont(ruby, base) => {
+                    let common = ruby_fonts.ruby_face(&ruby,&main_fonts);
+                    let ruby_fonts = common.as_ref().unwrap_or(&ruby_fonts);
                     let item_for_measure = FontItem::RubyFont(ruby.clone(), base.clone());
                     let item_adv = self.measure_item_advance(
                         &main_fonts,
@@ -3151,7 +3227,9 @@ impl TextItem {
                             self.shadow_distance,
                         ) + self.ruby_gap_x as i32;
                     }
-                    let mut ruby_x = base_start_x + (base_total_adv - ruby_width) / 2;
+                    let mut ruby_x = (base_start_x + (base_total_adv - ruby_width) / 2)
+                        .clamp(0, (self.w as i32 - ruby_width).max(0));
+                    pen_x = pen_x.max(ruby_x + ruby_width);
 
                     for rch in ruby {
                         let logical_adv = self.measure_char_advance(
@@ -3204,7 +3282,7 @@ impl TextItem {
                         ruby_x += logical_adv + self.ruby_gap_x as i32;
                     }
 
-                    queue_reveal_rect(
+                    queue_reveal_rect(pen_y,
                         &mut reveal_queue,
                         &mut total_required_units,
                         item_bounds,
@@ -3217,9 +3295,11 @@ impl TextItem {
 
         // Retry locally before publishing the reveal queue. Preserve script
         // properties across pages, font changes and save/restore.
-        if gap != i32::from(self.main_gap_x) && size > 22 && pen_y + i32::from(size) > i32::from(self.h) {
+        let wrapped_name = self.speaker() && pen_y > self.y as i32 + ruby_block_h;
+        let min_size = if self.w == 800 {22} else {21};
+        if self.dialogue() && size > min_size && (wrapped_name || pen_y + i32::from(size) > i32::from(self.h)) {
             drop(full_buffer);
-            return self.rasterize_page(fonts, gaiji, gap, size - 2);
+            return self.rasterize_page(fonts, gaiji, gap, (size - 2).max(min_size));
         }
         self.total_chars = total_required_units.max(0) as usize;
         if self.speed == 0 {
@@ -3229,7 +3309,17 @@ impl TextItem {
         }
 
         if self.speed == 0 {
-            if let Some(bounds) = Self::alpha_bounds(&full_buffer, bw, bh) {
+            if let Some(mut bounds) = Self::alpha_bounds(&full_buffer, bw, bh) {
+                if track {
+                    // Static labels are tightly cropped. Leave transparent texels
+                    // for the filter footprint instead of cutting off the halo.
+                    let right=(bounds.x+bounds.w+3).min(bw as i32);
+                    let bottom=(bounds.y+bounds.h+3).min(bh as i32);
+                    bounds.x=(bounds.x-3).max(0);
+                    bounds.y=(bounds.y-3).max(0);
+                    bounds.w=right-bounds.x;
+                    bounds.h=bottom-bounds.y;
+                }
                 self.surface_origin_x_px = bounds.x.max(0) as u32;
                 self.surface_origin_y_px = bounds.y.max(0) as u32;
                 self.surface_width_px = bounds.w.max(0) as u32;
@@ -3280,6 +3370,29 @@ impl TextItem {
                 }
             }
         }
+        self.glyph_cells.clear();
+        // Partition each row at the midpoint of adjacent ink bounds. Shared edges
+        // avoid overdraw, including when a dialogue texture is cropped.
+        let (x0,y0)=(self.surface_origin_x_px as f32,self.surface_origin_y_px as f32);
+        let (w,h)=(self.surface_width_px.max(1) as f32,self.surface_height_px.max(1) as f32);
+        let mut top=0.0;
+        let mut start=0;
+        while start<centers.len() {
+            let row=centers[start].0;
+            let end=start+centers[start..].partition_point(|c| c.0==row);
+            let bottom=if end==centers.len() {1.0} else {
+                ((centers[end].0 as f32*render_scale-y0-0.5*(line_h-main_size as i32) as f32*render_scale)/h).clamp(top,1.0)
+            };
+            let mut left=0.0;
+            for j in start..end {
+                let (_,x,y)=centers[j];
+                let right=if j+1==end {1.0} else {((0.5*(x+centers[j+1].1)-x0)/w).clamp(left,1.0)};
+                self.glyph_cells.push([left,top,right,bottom,(x-x0)/w,(y-y0)/h]);
+                left=right;
+            }
+            start=end;
+            top=bottom;
+        }
         self.layout_dirty = false;
         Ok(())
     }
@@ -3328,6 +3441,14 @@ impl Default for TextManager {
 }
 
 impl TextManager {
+    pub fn change_reading(&mut self,p:u8,m:u8) -> bool {
+        set_reading(p,m);
+        for item in &mut self.items {
+            if item.loaded && item.dialogue() { item.mark_layout_dirty(); }
+        }
+        READING_FILE.get().is_some_and(|path|std::fs::write(path,format!("{} {}",p,m)).is_ok())
+    }
+
     pub fn new() -> Self {
         Self {
             items: vec![TextItem::new(); 32],
@@ -4279,4 +4400,82 @@ fn sakura_text_spacing() {
     }
     println!("tested {count} layouts");
     assert!(count > 0);
+}
+
+#[cfg(all(test,windows))]
+#[test]
+fn adaptive_sakura_layout() {
+    let Ok(dir)=std::env::var("SAKURA_LAYOUT_SAVE") else {return};
+    let mut fonts=FontEnumerator::new();
+    let font=std::env::var("SAKURA_LAYOUT_FONT").unwrap();
+    let id=fonts.add_font_file(Path::new(&font)).unwrap();
+    fonts.set_forced_font(Some(id));
+    let gaiji=GaijiManager::new();
+    let mut seen=std::collections::HashSet::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        if !entry.file_name().to_string_lossy().starts_with("rfvp_s") {continue;}
+        let bytes=std::fs::read(entry.path()).unwrap();
+        let Ok(Some(st))=crate::subsystem::save_state::try_decode_state_chunk_v1(&bytes) else {continue};
+        for row in &st.motion.text_manager.items {
+            let mut item=TextItem::new();
+            item.apply_snapshot_v1(row);
+            if !item.dialogue() || !seen.insert(row.w) {continue;}
+            item.loaded=true;
+            item.speed=if item.speaker(){0}else{1};
+            item.set_render_scale(2.0);
+            if row.w==851 {
+                let mut probe=item.clone();
+                probe.ruby_text_mode=2;
+                let mut prev_height=0;
+                for p in [60,100,150] {
+                    set_reading(p,2);
+                    probe.parse_content_text("让热忱而寂寞的[呐喊|枪声]在心中响彻……");
+                    probe.rasterize_full(&fonts,&gaiji).unwrap();
+                    let block=probe.reveal_queue[7].rect;
+                    println!("ruby {}% script={} height={}",p,row.text_size2,block.h);
+                    assert!(block.h>prev_height);
+                    assert!(block.h>probe.reveal_queue[6].rect.h);
+                    prev_height=block.h;
+                }
+            }
+            let mut prev=0;
+            for p in [60,80,100,120,140,150] {
+                set_reading(p,2);
+                item.parse_content_text("春春春");
+                item.rasterize_full(&fonts,&gaiji).unwrap();
+                assert_eq!(item.glyph_cells.len(),3);
+                let width=if item.speaker(){item.surface_width_px as i32}else{item.reveal_queue[2].rect.x-item.reveal_queue[0].rect.x};
+                println!("slot {} {}% width {}",item.w,p,width);
+                assert!(width>prev);
+                prev=width;
+            }
+            for m in [0,1,2] {
+                set_reading(150,m);
+                let n=match row.w {330=>10,800=>50,_=>80};
+                item.parse_content_text(&"春".repeat(n));
+                item.rasterize_full(&fonts,&gaiji).unwrap();
+                assert_eq!(item.glyph_cells.len(),if m==2 {n}else{0});
+                if item.speaker(){assert!(item.glyph_cells.iter().all(|c|c[1]==0.0));}
+                else {assert_eq!(item.reveal_queue.len(),n);}
+            }
+        }
+    }
+    println!("tested {:?}",seen);
+    assert!(seen.contains(&330) && seen.contains(&851) && seen.contains(&800));
+    set_reading(100,2);
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn adaptive_ruby_fallback() {
+    let mut fonts=FontEnumerator::new();
+    let jp=fonts.add_font_file(Path::new("C:/Windows/Fonts/msgothic.ttc")).unwrap();
+    let cn=fonts.add_font_file(Path::new("C:/Windows/Fonts/msyh.ttc")).unwrap();
+    let ruby=FontFallbackSet::new(fonts.get_font(jp),Vec::new(),Vec::new());
+    let body=FontFallbackSet::new(fonts.get_font(cn),Vec::new(),Vec::new());
+    let chars=['呐','喊'];
+    let common=ruby.ruby_face(&chars,&body);
+    let group=common.as_ref().unwrap_or(&ruby);
+    assert!(chars.iter().all(|&c|group.primary.has_glyph(c)));
+    assert!(std::ptr::eq(group.for_char(chars[0]),group.for_char(chars[1])));
 }

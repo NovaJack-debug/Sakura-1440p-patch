@@ -449,11 +449,41 @@ impl App {
                         gd_write(&self.game_data).inputs_manager.frame_reset();
                     }
                     WindowEvent::KeyboardInput { event, .. } => {
+                        #[cfg(windows)]
+                        if event.repeat && matches!(event.physical_key,PhysicalKey::Code(KeyCode::ArrowUp|KeyCode::ArrowDown|KeyCode::Digit0|KeyCode::KeyS)) {
+                            #[link(name="user32")]
+                            extern "system" { fn GetKeyState(key:i32)->i16; }
+                            if unsafe {GetKeyState(0x12)} < 0 {return;}
+                        }
                         if !self.legacy_save_load_ui.is_active()
                             && !self.exit_confirm_ui.is_active()
                             && event.state == winit::event::ElementState::Pressed
                             && !event.repeat
                         {
+                            #[cfg(windows)]
+                            {
+                                #[link(name="user32")]
+                                extern "system" { fn GetKeyState(key:i32)->i16; }
+                                if unsafe { GetKeyState(0x12) } < 0 {
+                                    let (p,m)=crate::subsystem::resources::text_manager::reading();
+                                    let change=match event.physical_key {
+                                        PhysicalKey::Code(KeyCode::ArrowUp)=>Some(((p+5).min(150),m)),
+                                        PhysicalKey::Code(KeyCode::ArrowDown)=>Some(((p-5).max(60),m)),
+                                        PhysicalKey::Code(KeyCode::Digit0)=>Some((100,m)),
+                                        PhysicalKey::Code(KeyCode::KeyS)=>Some((p,(m+1)%3)),
+                                        _=>None,
+                                    };
+                                    if let Some((percent,mode))=change {
+                                        let mut gd=gd_write(&self.game_data);
+                                        let saved=gd.motion_manager.text_manager.change_reading(percent,mode);
+                                        drop(gd);
+                                        self.window().request_redraw();
+                                        let label=["原始样式","固定增强","自适应阴影"][mode as usize];
+                                        self.window().set_title(&format!("{}  ·  {}%  {}{}",self.title,percent,label,if saved {""} else {" (未保存)"}));
+                                        return;
+                                    }
+                                }
+                            }
                             match event.physical_key {
                                 #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
                                 PhysicalKey::Code(KeyCode::F7) if gd_write(&self.game_data).save_manager.sakura_text_jump => {
@@ -1091,7 +1121,7 @@ impl App {
 
         // Pass 1: render primitives into the virtual render target.
         {
-            let mut pass = self
+            let pass = self
                 .render_target
                 .begin_srgb_render_pass(&mut encoder, Some("rfvp virtual pass"));
 
@@ -1102,11 +1132,9 @@ impl App {
             //   2) dissolve (mask/color)
             //   3) dissolve2 (full-screen color fade)
             //   4) overlay/custom root prim tree
-            self.prim_renderer.draw_virtual_root0(
-                &mut pass,
-                &self.resources.pipelines.sprite,
-                proj,
-            );
+            drop(pass);
+            self.prim_renderer.draw_reading_tree(&self.resources,&mut encoder,&self.render_target,false);
+            let mut pass=self.render_target.resume_text_pass(&mut encoder,Some("dissolve"));
 
             let mk_fill_src = || VertexSource::VertexIndexBuffer {
                 vertex_buffer: &self.dissolve_vertex_buffer,
@@ -1133,11 +1161,8 @@ impl App {
                     .draw(&mut pass, mk_fill_src(), proj, color);
             }
 
-            self.prim_renderer.draw_virtual_overlay(
-                &mut pass,
-                &self.resources.pipelines.sprite,
-                proj,
-            );
+            drop(pass);
+            self.prim_renderer.draw_reading_tree(&self.resources,&mut encoder,&self.render_target,true);
         }
 
         // `RFVP_DUMP_FRAMES`: the frame as rendered, for comparing renderers.

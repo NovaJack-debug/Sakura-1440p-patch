@@ -201,6 +201,7 @@ impl SakuraPatch {
         } else {
             (None, Nls::ShiftJIS)
         };
+        let _ = crate::subsystem::resources::text_manager::READING_FILE.set(self.data.join("reading.txt"));
         fs::create_dir_all(&self.data)
             .with_context(|| format!("无法创建存档目录 {}", self.data.display()))?;
         #[cfg(all(feature = "native-video", feature = "audio"))]

@@ -37,6 +37,7 @@ enum DrawTextureKey {
 
 #[derive(Clone, Debug)]
 struct DrawItem {
+    reading: bool,
     tex: DrawTextureKey,
     /// `PrimSetBlend(id, 1)`: SRCALPHA/ONE instead of SRCALPHA/INVSRCALPHA.
     additive: bool,
@@ -71,6 +72,7 @@ pub struct GpuPrimRenderer {
     mask_frame: super::mask_dissolve::MaskDissolveFrame,
     mask_texture: Option<GraphGpuEntry>,
     /// The frame last shown, for Sprt texture id -1; copied each frame one is drawn.
+    text_scene: Option<([RenderTarget;2],std::time::Instant,u16)>,
     prev_frame: Option<RenderTarget>,
     /// Whether the draw list built last samples `prev_frame`.
     wants_prev_frame: bool,
@@ -149,6 +151,7 @@ impl GpuPrimRenderer {
             mask_wipe: GpuMaskWipe::new(&resources.device),
             mask_frame: Default::default(),
             mask_texture: None,
+            text_scene: None,
             prev_frame: None,
             wants_prev_frame: false,
 
@@ -549,6 +552,7 @@ impl GpuPrimRenderer {
 
         self.vertices.extend_from_slice(&[v0, v1, v2, v2, v1, v3]);
         self.draws.push(DrawItem {
+            reading: false,
             tex,
             additive,
             vertex_range: base..base + 6,
@@ -1120,8 +1124,91 @@ impl GpuPrimRenderer {
             );
         }
 
+        for draw in &mut self.draws {
+            if let DrawTextureKey::Graph(id @ 4064..=4095) = draw.tex {
+                let slot=&motion.text_manager.items[(id-4064) as usize];
+                if !draw.additive {
+                    if let Some(luma)=slot.adaptive_luma() {
+                        Self::partition_text(&mut self.vertices,draw,&slot.glyph_cells,luma,self.virtual_size);
+                    }
+                }
+            }
+        }
         self.ensure_vb_capacity(resources, self.vertices.len() as u32);
         self.vb.write(&resources.queue, &self.vertices);
+    }
+
+    // One batch, six vertices per cell. Interpolate the original quad so clipping,
+    // scaling and transforms apply to both the ink and its backdrop sample center.
+    fn partition_text(vertices:&mut Vec<PosColTexVertex>,draw:&mut DrawItem,
+                      cells:&[[f32;6]],luma:f32,screen:(u32,u32)) {
+        let i=draw.vertex_range.start as usize;
+        let (tl,bl,tr)=(vertices[i+1],vertices[i],vertices[i+5]);
+        let lo=tl.texture_coordinate;
+        let hi=vec2(tr.texture_coordinate.x,bl.texture_coordinate.y);
+        if cells.is_empty() || hi.x<=lo.x || hi.y<=lo.y {return;}
+        let pos=|uv:Vec2| {
+            let t=(uv-lo)/(hi-lo);
+            tl.position+(tr.position-tl.position)*t.x+(bl.position-tl.position)*t.y
+        };
+        let start=vertices.len() as u32;
+        for &[x,y,u,v,cx,cy] in cells {
+            let a=vec2(x,y).max(lo);
+            let b=vec2(u,v).min(hi);
+            if a.x>=b.x || a.y>=b.y {continue;}
+            let center=pos(vec2(cx,cy));
+            let color=vec4(luma,center.x/screen.0 as f32,center.y/screen.1 as f32,tl.color.w);
+            for uv in [vec2(a.x,b.y),a,b,b,a,vec2(b.x,a.y)] {
+                vertices.push(PosColTexVertex{position:pos(uv),color,texture_coordinate:uv});
+            }
+        }
+        if vertices.len() as u32>start {
+            draw.vertex_range=start..vertices.len() as u32;
+            draw.reading=true;
+        }
+    }
+
+    // Split at the first text draw of each consecutive run. The sampled texture
+    // cannot be the active color attachment. Preserve all prior draws with Load.
+    pub fn draw_reading_tree(&mut self,res:&GpuCommonResources,enc:&mut wgpu::CommandEncoder,
+        target:&RenderTarget,overlay:bool) {
+        let end=self.root0_draw_end.min(self.draws.len());
+        let items=if overlay { &self.draws[end..] } else { &self.draws[..end] };
+        let proj=target.projection_matrix();
+        let mut start=0;
+        while start<items.len() {
+            let reading=items[start].reading;
+            let next=(start+1..items.len()).find(|&j| items[j].reading && !items[j-1].reading).unwrap_or(items.len());
+            if reading {
+                let (w,h)=target.backing_size();
+                let dims=((w/4).max(1),(h/4).max(1));
+                let key=match items[start].tex { DrawTextureKey::Graph(id)=>id, _=>0 };
+                let now=std::time::Instant::now();
+                if self.text_scene.as_ref().map(|(pair,_,_)|pair[0].backing_size())!=Some(dims) {
+                    let make=|| RenderTarget::new(res,target.logical_size(),dims,Some("dialogue luminance"));
+                    self.text_scene=Some(([make(),make()],now,0));
+                }
+                let (pair,last,prev)=self.text_scene.as_mut().unwrap();
+                let dt=now.duration_since(*last).as_secs_f32();
+                // The full-screen quad has z=0. Its unused z scale supplies the
+                // temporal weight without extending the shared push constants.
+                let mut matrix=proj;
+                matrix.z_axis.z=if *prev!=key || dt>0.2 {1.0} else {1.0-(-dt/0.065).exp()};
+                *last=now;
+                *prev=key;
+                pair.swap(0,1);
+                let mut pass=pair[0].begin_srgb_render_pass(enc,Some("sample dialogue backdrop"));
+                res.pipelines.sprite.composite(&mut pass,target.vertex_source(),target.bind_group(),
+                    matrix,false,Some(pair[1].bind_group()),true);
+            }
+            let mut pass=target.resume_text_pass(enc,Some("reading tree"));
+            for item in &items[start..next] {
+                let scene=if item.reading { self.text_scene.as_ref().map(|t|t.0[0].bind_group()) } else { None };
+                res.pipelines.sprite.composite(&mut pass,self.vb.vertex_source_slice(item.vertex_range.clone()),
+                    self.texture_bind_group(item.tex),proj,item.additive,scene,false);
+            }
+            start=next;
+        }
     }
 
     fn draw_items_with_proj<'a>(
@@ -1208,4 +1295,62 @@ impl GpuPrimRenderer {
             &self.draws[end..],
         );
     }
+}
+
+// Render a white stroke over two fields, then measure the immediate shadow.
+#[cfg(all(test,windows))]
+#[test]
+fn adaptive_gpu() {
+    use crate::rfvp_render::{BindGroupLayouts,Pipelines};
+    use futures::executor::block_on;
+    let instance=wgpu::Instance::default();
+    let adapter=block_on(instance.request_adapter(&Default::default())).unwrap();
+    println!("adapter {:?}",adapter.get_info().name);
+    let mut limits=wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
+    limits.max_push_constant_size=80;
+    let (device,q)=block_on(adapter.request_device(&wgpu::DeviceDescriptor{
+        label:None,required_features:wgpu::Features::PUSH_CONSTANTS,required_limits:limits
+    },None)).unwrap();
+    let queue=Arc::new(q);
+    let bind_group_layouts=BindGroupLayouts::new(&device);
+    let pipelines=Pipelines::new(&device,&queue,&bind_group_layouts,RenderTarget::FORMAT);
+    let dims=(96,32);
+    let res=Arc::new(GpuCommonResources{device,queue,bind_group_layouts,pipelines,
+        render_buffer_size:std::sync::RwLock::new(dims)});
+    let target=RenderTarget::new(&res,dims,dims,None);
+    let mut renderer=GpuPrimRenderer::new(res.clone(),dims);
+    let mut img=image::RgbaImage::new(96,32);
+    for (x,_,p) in img.enumerate_pixels_mut() {
+        if (20..24).contains(&(x%48)) || (40..44).contains(&x) || (52..56).contains(&x) { *p=image::Rgba([255;4]); }
+    }
+    renderer.graph_cache.insert(4064,GraphGpuEntry{generation:0,texture:GpuTexture::new(&res,&DynamicImage::ImageRgba8(img),None)});
+    for (x,w,col,tex) in [
+        (0.,48.,vec4(0.05,0.05,0.05,1.),DrawTextureKey::White),
+        (48.,48.,Vec4::ONE,DrawTextureKey::White),
+        (0.,96.,Vec4::ONE,DrawTextureKey::Graph(4064))] {
+        renderer.emit_sprite_vertices(Mat4::from_translation(vec3(x,0.,0.)),w,32.,Vec2::ZERO,Vec2::ONE,col,tex,false);
+    }
+    GpuPrimRenderer::partition_text(&mut renderer.vertices,&mut renderer.draws[2],
+        &[[0.,0.,0.33,1.,0.23,0.5],[0.33,0.,0.66,1.,0.5,0.5],[0.66,0.,1.,1.,0.73,0.5]],1.,dims);
+    assert_eq!(renderer.draws[2].vertex_range.len(),18);
+    renderer.root0_draw_end=3;
+    renderer.vb.write(&res.queue,&renderer.vertices);
+    let mut enc=res.device.create_command_encoder(&Default::default());
+    renderer.draw_reading_tree(&res,&mut enc,&target,false);
+    let read=target.encode_readback_rgba8(&res.device,&mut enc);
+    res.queue.submit(Some(enc.finish()));
+    let image=read.map_to_rgba8(&res.device);
+    let at=|x:usize|image[4*(96*16+x)];
+    println!("dark: {} {} {} bright: {} {} {}",at(12),at(19),at(21),at(60),at(67),at(69));
+    assert!(at(21)>250 && at(69)>250 && at(60)>250);
+    println!("edge {} {} {} {}",at(65),at(66),at(67),at(68));
+    assert!(at(19)<at(12) && at(19)>at(12)*3/4 && at(67)<165);
+    assert!(at(65)>at(66) && at(66)>at(67));
+    // The middle glyph straddles the background boundary. Its two strokes
+    // must attenuate linear light equally even though the backgrounds differ.
+    let linear=|v:u8| ((v as f32/255.0+0.055)/1.055).powf(2.4);
+    let left=linear(at(39))/linear(at(12));
+    let right=linear(at(51))/linear(at(60));
+    println!("split glyph transmission: {} {}",left,right);
+    assert!((left-right).abs()<0.035);
 }
