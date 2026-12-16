@@ -17,6 +17,8 @@ use crate::utils::file::{set_base_path, set_hcb_root_path};
 
 #[path = "sakura_jump_delta.rs"]
 mod jump_delta;
+#[path = "sakura_cloud.rs"]
+mod cloud;
 
 const ORIGINAL_CODE_END: usize = 0x4c4e4e;
 const ORIGINAL_LENGTH: usize = 5_002_852;
@@ -41,12 +43,15 @@ const CAMERA_ROUTINES: &[u8] = &[
 enum Edition {
     Japanese,
     Chinese,
+    Steam,
 }
 
 #[derive(Clone, Copy)]
 enum ScriptRevision {
     Original,
     Chinese020,
+    Steam,
+    Steam118,
 }
 
 impl ScriptRevision {
@@ -54,6 +59,8 @@ impl ScriptRevision {
         match self {
             Self::Original => ORIGINAL_CODE_END,
             Self::Chinese020 => V020_CODE_END,
+            Self::Steam => 0x3e6577,
+            Self::Steam118 => 0x42afc1,
         }
     }
 }
@@ -72,6 +79,7 @@ impl SakuraPatch {
         let edition = match exe.file_stem().and_then(|name| name.to_str()) {
             Some(name) if name.eq_ignore_ascii_case("Sakura1440-JP") => Edition::Japanese,
             Some(name) if name.eq_ignore_ascii_case("Sakura1440-CN") => Edition::Chinese,
+            Some(name) if name.eq_ignore_ascii_case("Sakura1440-Steam") => Edition::Steam,
             _ => return Ok(None),
         };
         let exe_dir = exe.parent().context("无法定位补丁目录")?;
@@ -87,6 +95,8 @@ impl SakuraPatch {
         };
         let (original, revision) = Self::original_script(&root, edition)?;
         let data = exe_dir.join(match (edition, revision) {
+            (_, ScriptRevision::Steam118) => "Steam-CN-118",
+            (Edition::Steam, _) | (_, ScriptRevision::Steam) => "Steam-CN",
             (Edition::Japanese, _) => "Japanese",
             (Edition::Chinese, ScriptRevision::Original) => "Chinese",
             (Edition::Chinese, ScriptRevision::Chinese020) => "Chinese-v020",
@@ -96,10 +106,14 @@ impl SakuraPatch {
 
     pub fn load_script(&self) -> Result<Parser> {
         let code_end = self.revision.code_end();
+        if matches!(self.edition, Edition::Steam) {
+            return steam_parser(&self.root, &self.original, code_end);
+        }
         let mut script = apply_camera_fix(&self.original, self.revision)?;
         let translations = if matches!(self.edition, Edition::Chinese) {
             let (size, checksum) = match self.revision {
                 ScriptRevision::Original => (1_337_320, 0x833013c8),
+                ScriptRevision::Steam | ScriptRevision::Steam118 => bail!("官中不使用萌译补丁"),
                 ScriptRevision::Chinese020 => (1_420_843, 0xdbea209b),
             };
             let dictionary = verified_file(&self.root, "patch.dat", size, checksum)?;
@@ -142,6 +156,16 @@ impl SakuraPatch {
     }
 
     fn original_script(root: &Path, edition: Edition) -> Result<(Vec<u8>, ScriptRevision)> {
+        if matches!(edition, Edition::Steam) {
+            if fs::metadata(root.join("Sakura.hcb"))?.len() == 4372452 {
+                let bytes = verified_file(root, "Sakura.hcb", 4372452, 0x53481dd0)?;
+                ensure!(fs::metadata(root.join("patch.bin")).map(|m|m.len()).ok() == Some(1403274909),
+                    "Steam v1.18.2 需要配套的 patch.bin");
+                return Ok((bytes, ScriptRevision::Steam118));
+            }
+            let bytes = verified_file(root, "Sakura.hcb", 4091289, 0x8f60fb3b)?;
+            return Ok((bytes, ScriptRevision::Steam));
+        }
         let path = root.join("Sakura.hcb");
         let mut bytes = Vec::new();
         File::open(&path)
@@ -167,19 +191,27 @@ impl SakuraPatch {
         Ok((bytes, ScriptRevision::Original))
     }
 
-    pub fn configure(self, app: AppBuilder) -> Result<AppBuilder> {
+    pub fn configure(self, app: AppBuilder, steam_launch: Option<&Path>) -> Result<AppBuilder> {
         let storage = Arc::new(StdDir::new(&self.root));
-        let mut vfs = Vfs::from_dir_ignoring_pack(Nls::ShiftJIS, storage, Some("patch.bin"))?;
+        let official = matches!(self.revision, ScriptRevision::Steam118);
+        let mut vfs = Vfs::from_dir_ignoring_pack(Nls::ShiftJIS, storage, (!official).then_some("patch.bin"))?;
+        if official {
+            ensure!(vfs.files.get("patch").is_some_and(|pack| pack.entries.len() == 1780), "官中补丁包索引不完整");
+        }
         for name in [
             "bgm", "graph", "graph_bg", "graph_bs", "graph_sd", "graph_vis", "graph_vish",
             "se", "se_env", "se_sys", "voice",
         ] {
+            if name == "graph_vish" && matches!(self.edition, Edition::Steam) { continue; }
             ensure!(vfs.files.contains_key(name), "缺少或无法读取游戏资源 {name}.bin");
         }
 
-        let (font, save_nls) = if matches!(self.edition, Edition::Chinese) {
+        let (font, save_nls) = if matches!(self.edition, Edition::Steam) {
+            (Some(self.root.join("NotoSansCJKsc-Regular.otf")), Nls::UTF8)
+        } else if matches!(self.edition, Edition::Chinese) {
             let (size, checksum, count) = match self.revision {
                 ScriptRevision::Original => (31_634_830, 0x100e3cd1, 71),
+                ScriptRevision::Steam | ScriptRevision::Steam118 => bail!("官中不使用萌译补丁"),
                 ScriptRevision::Chinese020 => (29_961_828, 0x83930fe6, 69),
             };
             let patch_pack = verified_file(&self.root, "patch.bin", size, checksum)?;
@@ -204,13 +236,22 @@ impl SakuraPatch {
         let _ = crate::subsystem::resources::text_manager::READING_FILE.set(self.data.join("reading.txt"));
         fs::create_dir_all(&self.data)
             .with_context(|| format!("无法创建存档目录 {}", self.data.display()))?;
+        let saves: Arc<dyn crate::host_api::RfvpStorage> = if let Some(original) = steam_launch {
+            ensure!(matches!(self.edition, Edition::Steam)
+                && original.canonicalize()? == self.root.join("Sakura.exe").canonicalize()?
+                && std::env::var("SteamAppId").as_deref() == Ok("2899760"),
+                "请从 Steam 库中的樱花萌放启动高清补丁。");
+            Arc::new(cloud::SteamSaves::new(&self.root, &self.data, official)?)
+        } else {
+            Arc::new(StdDir::new(&self.data))
+        };
         #[cfg(all(feature = "native-video", feature = "audio"))]
         let app = if matches!(self.edition, Edition::Chinese) {
             app.with_sakura_subtitles(self.root, matches!(self.revision, ScriptRevision::Chinese020))
         } else {
             app
         };
-        Ok(app.with_patch_files(vfs, Arc::new(StdDir::new(&self.data)), self.data.join("rewind-history"), save_nls, font))
+        Ok(app.with_patch_files(vfs, saves, self.data.join("rewind-history"), save_nls, font))
     }
 }
 
@@ -221,7 +262,7 @@ fn verified_file(root: &Path, name: &str, size: usize, checksum: u32) -> Result<
     input.take(size as u64 + 1).read_to_end(&mut bytes)?;
     ensure!(
         bytes.len() == size && crc32(&bytes) == checksum,
-        "{name} 版本不匹配。请将对应汉化版本的脚本、译文和图片补丁一起安装（v0.1.8+HS 或 v0.2.0_0222_fix1）。"
+        "{name} 版本不匹配，请核对游戏版本和补丁入口。"
     );
     Ok(bytes)
 }
@@ -255,6 +296,7 @@ fn apply_camera_fix(original: &[u8], revision: ScriptRevision) -> Result<Vec<u8>
     script[0x51d76..0x51d7a].copy_from_slice(&auto.to_le_bytes());
     let checksum = match revision {
         ScriptRevision::Original => 0x4089d1b8,
+        ScriptRevision::Steam | ScriptRevision::Steam118 => bail!("官中不使用萌译补丁"),
         ScriptRevision::Chinese020 => 0x079dbcb4,
     };
     ensure!(crc32(&script) == checksum, "缩放修复校验失败");
@@ -288,6 +330,7 @@ fn chinese_strings(
 ) -> Result<HashMap<usize, String>> {
     let (expanded_size, count) = match revision {
         ScriptRevision::Original => (2_551_376, 57_053),
+        ScriptRevision::Steam | ScriptRevision::Steam118 => bail!("官中不使用萌译补丁"),
         ScriptRevision::Chinese020 => (2_659_567, 57_172),
     };
     let mut bytes = Vec::with_capacity(expanded_size);
@@ -361,4 +404,64 @@ pub fn show_startup_error(error: &anyhow::Error) {
     let message: Vec<u16> = format!("{error:#}").encode_utf16().chain([0]).collect();
     let caption: Vec<u16> = "Sakura 1440p".encode_utf16().chain([0]).collect();
     unsafe { MessageBoxW(0, message.as_ptr(), caption.as_ptr(), 0x10) };
+}
+
+fn steam_parser(root: &Path, bytes: &[u8], end: usize) -> Result<Parser> {
+    let dll = verified_file(root, "Sakura.dll", 334336, 0x28279a4b)?;
+    let mut map = HashMap::new();
+    for pair in dll[0x47960..0x48c38].chunks_exact(4) {
+        let ch = |i| char::from_u32(u16::from_le_bytes([pair[i], pair[i+1]]) as u32)
+            .context("官中字符表无效");
+        ensure!(map.insert(ch(0)?, ch(2)?).is_none(), "官中字符表重复");
+    }
+    let official = end == 0x42afc1;
+    let delta = if official { 0x9e } else { 0 };
+    let mut script = bytes[..end].to_vec();
+    let mut camera = CAMERA_ROUTINES.to_vec();
+    relocate_appended_targets(&mut camera, &[0x57, 0x5e], end);
+    for pos in [0x1e, 0x42] {
+        camera[pos..pos+4].copy_from_slice(&(0x51d9cu32 + delta as u32).to_le_bytes());
+    }
+    let tail = camera.len() - 6;
+    camera[tail..tail+4].copy_from_slice(&(if official {0x37f19u32} else {0x37ea3u32}).to_le_bytes());
+    script.extend(camera);
+    let new_end = script.len() as u32;
+    script[..4].copy_from_slice(&new_end.to_le_bytes());
+    script.extend_from_slice(&bytes[end..]);
+    for (site, offset) in [(0x48d50,0), (0x48df8,0), (0x4e8cb,0), (0x4e96b,0),
+                           (0x48ff1,0x24), (0x4eb54,0x24), (0x52116,0x48)] {
+        let site = site + delta;
+        ensure!(script[site-1] == 2, "官中镜头指令位置不匹配");
+        script[site..site+4].copy_from_slice(&((end+offset) as u32).to_le_bytes());
+    }
+    script[0x52112+delta..0x52114+delta].copy_from_slice(&[0x10,0xf4]);
+    let sites = if official { [0xa90d2,0xab4a9,0xac16a] } else { [0x92816,0x94bed,0x958ae] };
+    for (site, id) in sites.into_iter().zip([0x8000u16,0x8000,0x8001]) {
+        ensure!(script[site..site+3] == [3,0x7b,0], "官中字体指令位置不匹配");
+        script[site+1..site+3].copy_from_slice(&id.to_le_bytes());
+    }
+    let base = root.to_str().context("无法打开游戏目录")?;
+    set_base_path(base);
+    set_hcb_root_path(base);
+    crate::script::parser::STEAM_MAP.set((map, official)).map_err(|_| anyhow::anyhow!("重复加载官中脚本"))?;
+    let mut parser = Parser::from_bytes(script, Nls::ShiftJIS)?;
+    for (id,name) in [(0x8000,"SakuraCurrentFontLabel"),(0x8001,"SakuraFontChoiceLabel")] {
+        ensure!(parser.syscalls.insert(id, Syscall { args: 2, name: name.into() }).is_none(), "字体指令冲突");
+    }
+    Ok(parser)
+}
+
+#[cfg(test)]
+#[test]
+fn steam_script_and_camera() {
+    let Some(dir) = std::env::var_os("SAKURA_STEAM_TEST") else { return };
+    let root = Path::new(&dir);
+    let (source, rev) = SakuraPatch::original_script(root, Edition::Steam).unwrap();
+    let parser = steam_parser(root, &source, rev.code_end()).unwrap();
+    assert!(parser.get_title().starts_with("樱花，萌放。"));
+    assert_eq!(parser.get_screen_size(), (1280,720));
+    assert_eq!(crate::script::parser::localize("徼戍諍弗".into()), "这你说么");
+    let (site, target) = if matches!(rev, ScriptRevision::Steam118) { (0x48dee,0x51e3a) } else { (0x48d50,0x51d9c) };
+    assert_eq!(parser.read_u32(site).unwrap(), rev.code_end() as u32);
+    assert_eq!(parser.read_u32(rev.code_end()+0x1e).unwrap(), target);
 }

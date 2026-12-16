@@ -2,7 +2,13 @@
 
 **此项目由 AI 编写完成。**
 
-为《樱花萌放。》（さくら、もゆ。）提供 Windows 64 位的 2560 × 1440 内部渲染。补丁以 RFVP 为基础，支持日文原版、萌译汉化 v0.1.8+HS 和萌译汉化 v0.2.0_0222_fix1。
+为《樱花萌放。》（さくら、もゆ。）提供 Windows 64 位的 2560 × 1440 内部渲染。补丁以 RFVP 为基础，支持 Steam 官中基础版和官方补丁版、日文原版、萌译汉化 v0.1.8+HS 和萌译汉化 v0.2.0_0222_fix1。
+
+## 1.27 更新
+
+- 新增 Steam 官中 v1.0.2 与官方补丁 v1.18.2 支持。通过 Steam 库启动高清程序，沿用游戏计时和 Steam 云。原版和两种脚本版本分别存档。
+- 从 Steam 启动时同步全局进度、手动档、自动档和快速档。直接双击使用本地档。F7 历史、阅读设置留在本机。未接入 Steam 成就。
+- [Steam 设置与恢复原版](docs/usage-steam.txt) · [存档隔离原理](docs/steam-cn.md)
 
 ## 1.26 更新
 
@@ -13,27 +19,22 @@
 
 [完整更新日志](CHANGELOG.md) · [自适应文字实现原理](docs/development.md#126-自适应文字)
 
-## 1.25 更新
-
-- 中日文版都能在游戏设置中选择 Windows 系统字体和当前用户安装的字体。支持 TTF、OTF、TTC，同一家族优先显示常规字重。安装新字体后请重启游戏。个别字符缺失时自动换用备用字体。
-- 修复正文、大段叙述和 LOG 字符挤在一起的问题。长段落超出文本框时仅缩小当前页的字号。
-- 按住 Ctrl 快进时停止当前角色语音并跳过后续语音，背景音乐和音效继续播放。松开后从下一次语音请求恢复，不补播跳过的台词。
-
-[字体、排版和语音实现说明](docs/development.md#125-系统字体菜单)
-
 ## 下载和使用
 
-日文版和汉化通用版见 [1.26 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.26)。三版全解锁存档见 [1.11 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.11)。
+Steam 官中、日文版和萌译汉化版见 [1.27 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.27)。三版全解锁存档见 [1.11 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.11)。
 
-| 下载包 | 游戏版本 | 启动器旁的存档目录 |
+| 下载包 | 游戏版本 | 本地模式存档目录 |
 | --- | --- | --- |
-| `Sakura1440-JP-1.26.zip` | 日文原版 | `Japanese/save` |
-| `Sakura1440-CN-1.26.zip` | Windows 汉化 v0.1.8+HS | `Chinese/save` |
-| `Sakura1440-CN-1.26.zip` | Windows 汉化 v0.2.0_0222_fix1 | `Chinese-v020/save` |
+| `Sakura1440-Steam-1.27.zip` | Steam 官中 v1.0.2 / v1.18.2 | `Steam-CN/save` 或 `Steam-CN-118/save` |
+| `Sakura1440-JP-1.27.zip` | 日文原版 | `Japanese/save` |
+| `Sakura1440-CN-1.27.zip` | Windows 汉化 v0.1.8+HS | `Chinese/save` |
+| `Sakura1440-CN-1.27.zip` | Windows 汉化 v0.2.0_0222_fix1 | `Chinese-v020/save` |
 
 1. 将 ZIP 内的整个文件夹解压到包含 `Sakura.hcb` 的游戏目录。
-2. 运行解压后文件夹内的启动器。日文与汉化版可同时安装。
-3. 汉化版从游戏目录读取 `patch.dat`、`patch.bin` 和 `subtitle`。请保留原汉化安装。
+2. Steam 玩家请按[启动选项说明](docs/usage-steam.txt)设置完整路径和 `--steam-launch %command%`，再从库启动。其他版本直接运行解压后的启动器。日文与汉化版可同时安装。
+3. 萌译汉化版从游戏目录读取 `patch.dat`、`patch.bin` 和 `subtitle`。请保留原汉化安装。
+
+从原版迁移时可使用 [FVP 存档转换器 1.00](https://github.com/NovaJack-debug/FVP-Save-Bridge/releases/tag/1.00)。剧情续玩为实验功能，请先备份。
 
 同一汉化版本更新启动器时可以继续使用有效的 RFVP 存档。安装对应的全解锁存档前，请先备份存档目录里的 `rfvp_global.bin`。全解锁存档包含通关状态、各项鉴赏与全篇已读，使用游戏默认设置。
 
@@ -71,7 +72,7 @@
 
 ## 源码与构建
 
-[开发说明](docs/development.md) 提供构建步骤、两版的源码关系和功能入口。可直接在 [engine](engine) 中编辑 Rust 源文件。
+[开发说明](docs/development.md) 提供构建步骤、各版的源码关系和功能入口。可直接在 [engine](engine) 中编辑 Rust 源文件。
 
 RFVP 修改使用 [MPL 2.0](LICENSE)。使用的第三方代码及相应说明见 [licenses](licenses)。运行需要自备游戏和适用的汉化文件。
 
@@ -83,6 +84,7 @@ RFVP 修改使用 [MPL 2.0](LICENSE)。使用的第三方代码及相应说明�
 
 ## 友情链接
 
+- [FVP 存档转换器](https://github.com/NovaJack-debug/FVP-Save-Bridge)
 - [FVP 文本回跳补丁](https://github.com/NovaJack-debug/fvp-text-jump)
 - [FAVORITE HD作品多合一体验优化补丁](https://github.com/NovaJack-debug/Favorite-HD-RFVP-Patch)
 

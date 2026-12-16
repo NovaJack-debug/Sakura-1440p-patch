@@ -106,7 +106,15 @@ impl History {
     }
 
     pub(super) fn before_opcode(&mut self, tid: u32, game: &mut GameData, tm: &mut ThreadManager) -> Result<bool> {
-        match tm.contexts[tid as usize].get_pc() {
+        let pc = tm.contexts[tid as usize].get_pc();
+        let (dialogue, log) = crate::script::parser::steam_offsets();
+        // Normalize only hook addresses. The VM and snapshots keep native PCs.
+        let hook = match pc {
+            0x4d000..=0x4e300 => pc - dialogue,
+            _ if (0x8af07+log..=0x8b231+log).contains(&pc) => pc - log,
+            _ => return Ok(false),
+        };
+        match hook {
             0x4d5a4 => {
                 self.rows.push_front(self.current.take());
                 while matches!(self.rows.back(), Some(None)) { self.rows.pop_back(); }
@@ -120,8 +128,8 @@ impl History {
                 let mut state = SaveStateSnapshotV1::capture_with_vm(game, tm.capture_snapshot_v1());
                 // Resume at the normal input loop even if skip captured the line at cleanup.
                 let context = &mut state.vm.contexts[tid as usize];
-                if context.cursor == 0x4de7d { context.cursor = 0x4d8a8; }
-                if let Some(flag) = context.stack.get_mut(context.cur_stack_base + 17).filter(|_| context.cursor != 0x4d59f) {
+                if hook == 0x4de7d { context.cursor = 0x4d8a8 + dialogue; }
+                if let Some(flag) = context.stack.get_mut(context.cur_stack_base + 17).filter(|_| hook != 0x4d59f) {
                     *flag = Variant::Nil;
                 }
                 state.remove_unused_stack_space();

@@ -83,6 +83,9 @@ fn parse_cli_nls(value: &str) -> core::result::Result<Nls, String> {
 #[derive(Debug, Parser)]
 #[command(name = "rfvp", version, about)]
 struct CliArgs {
+    /// Original command supplied by Steam via %command%. Never execute it.
+    #[arg(long, hide = true)]
+    steam_launch: Option<std::path::PathBuf>,
     /// Set the game project directory before loading the script.
     #[arg(long, value_name = "PATH")]
     project_dir: Option<String>,
@@ -152,7 +155,7 @@ fn run_desktop() -> Result<()> {
         .with_text_hidpi_enabled(args.text_hidpi);
     #[cfg(all(windows, not(feature = "old_school")))]
     if let Some(patch) = patch {
-        let app = patch.configure(app.with_system_font(true))?;
+        let app = patch.configure(app.with_system_font(true), args.steam_launch.as_deref())?;
         (*app.build()?).run();
         return Ok(());
     }

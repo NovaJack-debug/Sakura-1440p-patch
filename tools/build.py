@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the JP or CN Sakura 1440p launcher and a distributable ZIP."""
+"""Build the JP, CN or STEAM Sakura 1440p launcher and a distributable ZIP."""
 
 import argparse
 import os
@@ -105,10 +105,10 @@ def compile_subtitle_helper(destination, linker):
 
 
 def package(edition, source, launcher, subtitle_helper=None):
-    name = f"Sakura1440-{edition}"
+    name = "Sakura1440-Steam" if edition == "STEAM" else f"Sakura1440-{edition}"
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
-    output = dist / f"{name}-1.26.zip"
+    output = dist / f"{name}-1.27.zip"
     source_prefix = f"{name}/RFVP-source"
     if edition == "CN" and subtitle_helper is None:
         raise ValueError("The Chinese patch requires the OP subtitle helper.")
@@ -136,7 +136,7 @@ def package(edition, source, launcher, subtitle_helper=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--edition", type=str.upper, required=True, choices=("JP", "CN"))
+    parser.add_argument("--edition", type=str.upper, required=True, choices=("JP", "CN", "STEAM"))
     parser.add_argument("--upstream-archive", type=Path)
     parser.add_argument("--prepare-only", action="store_true")
     parser.add_argument("--linker", help="Path to the x86_64 LLVM-MinGW GCC-compatible driver")

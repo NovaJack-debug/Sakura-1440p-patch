@@ -437,6 +437,8 @@ impl Parser {
         if errors {
             log::error!("failed to decode string as {:?}", self.nls);
         }
+        #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render", not(feature = "old_school")))]
+        let s = localize(s);
         Ok(s)
     }
 
@@ -808,4 +810,23 @@ mod paged_operand_tests {
         assert!(paged.read_bytes(usize::MAX, &mut [0; 4]).is_err());
         assert!(memory.read_bytes(usize::MAX, &mut [0; 4]).is_err());
     }
+}
+
+// One script per player process. Read the UTF-16 character pairs as data only.
+#[cfg(not(feature = "no_std"))]
+pub(crate) static STEAM_MAP: std::sync::OnceLock<(HashMap<char, char>, bool)> = std::sync::OnceLock::new();
+
+#[cfg(not(feature = "no_std"))]
+pub(crate) fn steam_offsets() -> (usize,usize) {
+    match STEAM_MAP.get() {
+        Some((_,true)) => (0x432, 0xa1c0d - 0x8af07),
+        Some((_,false)) => (0x394, 0x44a),
+        None => (0,0),
+    }
+}
+
+#[cfg(not(feature = "no_std"))]
+pub(crate) fn localize(text: String) -> String {
+    let Some((map,_)) = STEAM_MAP.get() else { return text };
+    text.chars().map(|c| map.get(&c).copied().unwrap_or(c)).collect()
 }
