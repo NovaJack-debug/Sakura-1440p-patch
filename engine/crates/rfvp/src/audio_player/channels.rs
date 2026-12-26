@@ -127,6 +127,14 @@ impl<const N: usize> Channels<N> {
         self.load_source(slot, SoundSource::Named(name), vfs)
     }
 
+    #[cfg(windows)]
+    pub(super) fn loaded_slot(&self, path: &str) -> Option<i32> {
+        self.names.iter().enumerate().find_map(|(slot, name)| {
+            (self.is_loaded(slot) && name.as_deref()?.eq_ignore_ascii_case(path))
+                .then_some(slot as i32)
+        })
+    }
+
     pub fn is_loaded(&self, slot: usize) -> bool {
         self.sources.get(slot).is_some_and(Option::is_some)
     }

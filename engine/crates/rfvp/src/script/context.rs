@@ -1068,9 +1068,9 @@ impl Context {
     }
 
     #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
-    pub(crate) fn skip_sakura_log_voice(&mut self) {
+    pub(crate) fn skip_sakura_log_voice(&mut self, join: usize) {
         // The original handler joins here after activating a history row.
-        self.cursor += 0x21;
+        self.cursor = join;
     }
 
     #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]

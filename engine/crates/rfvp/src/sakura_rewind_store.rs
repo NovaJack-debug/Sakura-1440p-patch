@@ -1,5 +1,5 @@
 
-//! Per-edition store for manual-slot histories. Indexes are replaced atomically;
+//! Per-edition store for manual, quick and auto histories. Indexes are replaced atomically;
 //! immutable blocks are identified by the SHA-256 of their compressed bytes.
 use super::{History, Point, BUDGET};
 use anyhow::{ensure, Result};
@@ -21,7 +21,7 @@ unsafe extern "system" {
     fn CryptHashCertificate2(algorithm: *const u16, flags: u32, reserved: *mut std::ffi::c_void,
         input: *const u8, len: u32, output: *mut u8, size: *mut u32) -> i32;
 }
-fn digest(bytes: &[u8]) -> Result<Hash> {
+pub(crate) fn digest(bytes: &[u8]) -> Result<Hash> {
     const SHA256: &[u16] = &[83, 72, 65, 50, 53, 54, 0];
     let mut hash = [0; 32];
     let mut size = 32;
@@ -120,8 +120,9 @@ impl History {
         Self::from_save(save)
     }
     pub(crate) fn persist(&self, dir: &Path, slot: u32, save: &[u8]) -> Result<()> {
+        let ready = self.settled()?;
         let _guard = lock(dir)?;
-        self.persist_locked(dir, slot, save, LIMIT)
+        ready.persist_locked(dir, slot, save, LIMIT)
     }
     fn persist_locked(&self, dir: &Path, slot: u32, save: &[u8], limit: u64) -> Result<()> {
         let mut rows = Vec::new();
@@ -130,8 +131,9 @@ impl History {
         let mut known = HashMap::new();
         for (index, entry) in std::iter::once(&self.current).chain(&self.rows).enumerate() {
             let Some(point) = entry else { continue };
-            let mut hashes = Vec::with_capacity(point.blocks.len());
-            for block in &point.blocks {
+            let blocks = point.compress(None)?;
+            let mut hashes = Vec::with_capacity(blocks.len());
+            for block in blocks {
                 let id = match known.get(&Arc::as_ptr(block)) {
                     Some(hash) => *hash,
                     None => {
@@ -187,7 +189,7 @@ impl History {
                 };
                 blocks.push(block);
             }
-            let point = Some(Arc::new(Point { blocks, label: row.label }));
+            let point = Some(Arc::new(Point::loaded(blocks, row.label)));
             if row.index == 0 { history.current = point; }
             else {
                 ensure!(row.index as usize > history.rows.len(), "unordered history rows");
@@ -218,7 +220,7 @@ mod tests {
         fs::write(&first, b"one")?;
         fs::write(&second, b"two")?;
         let mut history = History::default();
-        history.record(&[42; 4096], "first".into())?;
+        history.record(vec![42; 4096], "first".into())?;
         history.persist(&dir, 1, b"one")?;
         history.persist(&dir, 2, b"two")?;
         let block_count = || -> usize { fs::read_dir(&dir).unwrap().flatten()
@@ -226,11 +228,11 @@ mod tests {
         assert_eq!(block_count(), 1);
         assert!(History::shared_load(&dir, 1, b"different")?.is_none());
         let budget = fs::metadata(index_path(&dir, 2))?.len()
-            + fs::metadata(dir.join(block_name(&digest(&history.current.as_ref().unwrap().blocks[0])?)))?.len();
+            + fs::metadata(dir.join(block_name(&digest(&history.current.as_ref().unwrap().compress(None)?[0])?)))?.len();
         collect(&dir, budget)?;
         assert!(History::shared_load(&dir, 1, b"one")?.is_none());
         assert_eq!(History::shared_load(&dir, 2, b"two")?.unwrap().current.unwrap().label, "first");
-        history.record(&[25; 4096], "replacement".into())?;
+        history.record(vec![25; 4096], "replacement".into())?;
         history.persist(&dir, 2, b"two")?;
         assert_eq!(block_count(), 1);
         History::forget(&dir, 2)?;

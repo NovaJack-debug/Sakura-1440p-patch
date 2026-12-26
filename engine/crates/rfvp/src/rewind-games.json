@@ -1,0 +1,34 @@
+[
+  {
+    "game": "sakura",
+    "file": "Sakura.hcb",
+    "dialogue_prefix": 309,
+    "dialogue_size": 3924,
+    "metadata_size": 2070,
+    "original": "946877dd0ed8fbf318ba5c73d20afd46b9dcdc200aa7e8edc610c437cc1c789b"
+  },
+  {
+    "game": "sakura-v020",
+    "file": "Sakura.hcb",
+    "dialogue_prefix": 309,
+    "dialogue_size": 3924,
+    "metadata_size": 2077,
+    "original": "43f032bc6eb64aa85d105302690af516b8c2a514ee766d57f0215c755447fb1a"
+  },
+  {
+    "game": "sakura-steam",
+    "file": "Sakura.hcb",
+    "dialogue_prefix": 309,
+    "dialogue_size": 3924,
+    "metadata_size": 2082,
+    "original": "fabd29deae373cfa45627bcc75c990996c8ad16556a8d894bfba0bf0aba8f544"
+  },
+  {
+    "game": "sakura-steam-118",
+    "file": "Sakura.hcb",
+    "dialogue_prefix": 309,
+    "dialogue_size": 3924,
+    "metadata_size": 2083,
+    "original": "920b3ee1a360781f3b7f0f478444c69e64dd4d598ed748e4785f5ac27531257d"
+  }
+]

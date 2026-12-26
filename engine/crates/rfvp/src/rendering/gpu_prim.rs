@@ -2,12 +2,15 @@
 mod gpu_mask_wipe;
 #[path = "portrait_view.rs"]
 mod portrait_view;
+#[cfg(windows)]
+#[path = "sakura_options.rs"]
+mod sakura_options;
 use gpu_mask_wipe::{uses_gpu_wipe, GpuMaskWipe};
 
 use std::{collections::HashMap, sync::Arc};
 
 use glam::{mat4, vec2, vec3, vec4, Mat4, Vec2, Vec3, Vec4};
-use image::{DynamicImage, GenericImageView};
+use image::DynamicImage;
 
 use crate::{
     rfvp_render::{
@@ -28,6 +31,8 @@ use crate::subsystem::resources::{
 
 #[derive(Clone, Copy, Debug)]
 enum DrawTextureKey {
+    #[cfg(windows)]
+    Interface,
     Graph(u16),
     White,
     Mask,
@@ -57,6 +62,8 @@ struct GraphGpuEntry {
 /// - Upload GraphBuff images to GPU lazily and refresh on generation bumps.
 /// - Keep rendering code independent from scripting/syscall layers.
 pub struct GpuPrimRenderer {
+    #[cfg(windows)]
+    options: sakura_options::Options,
     pub portrait_view: portrait_view::PortraitView,
     virtual_size: (u32, u32),
     vb: VertexBuffer<PosColTexVertex>,
@@ -139,6 +146,8 @@ impl GpuPrimRenderer {
         };
 
         Self {
+            #[cfg(windows)]
+            options: Default::default(),
             portrait_view: Default::default(),
             virtual_size,
             vb,
@@ -225,16 +234,19 @@ impl GpuPrimRenderer {
             .map_or(false, |e| e.generation == generation)
     }
 
-    /// Pixel size of a graph's image; falls back to the GPU texture when CPU pixels are evicted.
-    fn graph_pixel_size(&self, graph_id: u16, g: &GraphBuff) -> (u32, u32) {
-        match g.get_texture().as_ref() {
-            Some(img) => img.dimensions(),
-            None if g.is_cpu_evicted() => self
-                .graph_cache
-                .get(&graph_id)
-                .map_or((0, 0), |e| e.texture.size()),
-            None => (0, 0),
+    #[cfg(windows)]
+    pub(crate) fn sync_options_font(&mut self, game: &crate::subsystem::world::GameData) {
+        if self.options.sync(game) {
+            let graphs = game.motion_manager.graphs();
+            self.graph_cache.retain(|id, _| {
+                !graphs.get(*id as usize).is_some_and(|g| sakura_options::affected(g.get_texture_path()))
+            });
         }
+    }
+
+    /// Use original atlas coordinates even after an HD upload and CPU eviction.
+    fn graph_pixel_size(&self, _graph_id: u16, g: &GraphBuff) -> (u32, u32) {
+        g.image_dimensions().unwrap_or((0, 0))
     }
 
     fn reload_debug_tile_cfg(&mut self) {
@@ -482,6 +494,10 @@ impl GpuPrimRenderer {
             // Fallback: recreate texture on format/size changes.
         }
 
+        #[cfg(windows)]
+        let options_image = self.options.render(graph.get_texture_path(), img);
+        #[cfg(windows)]
+        let img = options_image.as_ref().unwrap_or(img);
         let tex = if Self::use_nearest_graph_sampler(graph_id, graph) {
             GpuTexture::new_nearest(resources, img, Some(&format!("graph_{}", graph_id)))
         } else {
@@ -498,6 +514,8 @@ impl GpuPrimRenderer {
 
     fn texture_bind_group(&self, key: DrawTextureKey) -> &TextureBindGroup {
         match key {
+            #[cfg(windows)]
+            DrawTextureKey::Interface => self.options.tab.texture().bind_group(),
             DrawTextureKey::White => self.white.bind_group(),
             DrawTextureKey::Mask => self.mask_texture.as_ref().expect("mask texture uploaded").texture.bind_group(),
             DrawTextureKey::PrevFrame => self.prev_frame.as_ref().expect("prev frame captured").bind_group(),
@@ -1124,6 +1142,9 @@ impl GpuPrimRenderer {
             );
         }
 
+        #[cfg(windows)]
+        self.interface_layer(resources, motion);
+
         for draw in &mut self.draws {
             if let DrawTextureKey::Graph(id @ 4064..=4095) = draw.tex {
                 let slot=&motion.text_manager.items[(id-4064) as usize];
@@ -1299,8 +1320,7 @@ impl GpuPrimRenderer {
 
 // Render a white stroke over two fields, then measure the immediate shadow.
 #[cfg(all(test,windows))]
-#[test]
-fn adaptive_gpu() {
+fn offscreen_resources(dims:(u32,u32)) -> Arc<GpuCommonResources> {
     use crate::rfvp_render::{BindGroupLayouts,Pipelines};
     use futures::executor::block_on;
     let instance=wgpu::Instance::default();
@@ -1314,9 +1334,15 @@ fn adaptive_gpu() {
     let queue=Arc::new(q);
     let bind_group_layouts=BindGroupLayouts::new(&device);
     let pipelines=Pipelines::new(&device,&queue,&bind_group_layouts,RenderTarget::FORMAT);
+    Arc::new(GpuCommonResources{device,queue,bind_group_layouts,pipelines,
+        render_buffer_size:std::sync::RwLock::new(dims)})
+}
+
+#[cfg(all(test,windows))]
+#[test]
+fn adaptive_gpu() {
     let dims=(96,32);
-    let res=Arc::new(GpuCommonResources{device,queue,bind_group_layouts,pipelines,
-        render_buffer_size:std::sync::RwLock::new(dims)});
+    let res=offscreen_resources(dims);
     let target=RenderTarget::new(&res,dims,dims,None);
     let mut renderer=GpuPrimRenderer::new(res.clone(),dims);
     let mut img=image::RgbaImage::new(96,32);

@@ -136,6 +136,24 @@ struct WindowedRestoreState {
 #[path = "game_icon.rs"]
 mod game_icon;
 
+#[cfg(windows)]
+#[path = "window_fit.rs"]
+mod window_fit;
+
+fn restore_window(window: &Window, game: (u32, u32), saved: Option<WindowedRestoreState>) {
+    #[cfg(windows)]
+    let saved = {
+        let size = saved.map(|s| (s.size.width, s.size.height)).unwrap_or(game);
+        window_fit::target(window, size, saved.and_then(|s| s.pos)).or(saved)
+    };
+    if let Some(state) = saved {
+        let _ = window.request_inner_size(state.size);
+        if let Some(pos) = state.pos {
+            window.set_outer_position(pos);
+        }
+    }
+}
+
 pub struct App {
     config: AppConfig,
     game_data: Arc<RwLock<Box<GameData>>>,
@@ -357,6 +375,11 @@ impl App {
                 if gd.get_close_immediate() {
                     self.pending_app_exit = true;
                 } else {
+                    // The script polls ExitMode(0), including on the extra OPTION tab.
+                    #[cfg(windows)]
+                    if !self.prim_renderer.request_interface_exit() {
+                        return;
+                    }
                     gd.set_close_pending(true);
                 }
             }
@@ -405,11 +428,15 @@ impl App {
                         self.surface
                             .configure(&self.resources.device, &self.surface_config);
                     }
-                    WindowEvent::ScaleFactorChanged { .. } => {
-                        // self.renderer.as_mut().unwrap().resize(
-                        //     self.window.as_ref().expect("Missing window").inner_size(),
-                        //     *scale_factor,
-                        // );
+                    #[cfg(windows)]
+                    WindowEvent::ScaleFactorChanged { inner_size_writer, .. } => {
+                        let w = self.window.as_ref().unwrap();
+                        if w.fullscreen().is_none() && !w.is_maximized() {
+                            let size = w.inner_size();
+                            if let Some(fit) = window_fit::target(w, (size.width, size.height), w.outer_position().ok()) {
+                                let _ = inner_size_writer.clone().request_inner_size(fit.size);
+                            }
+                        }
                     }
                     WindowEvent::RedrawRequested => {
                         self.mem_report();
@@ -424,7 +451,13 @@ impl App {
                         }
 
                         // Run the script VM before rendering so scene changes become visible immediately.
-                        let _rep = self.vm_worker.send_frame_ms_sync(frame_ms);
+                        #[cfg(windows)]
+                        let pause_vm = self.prim_renderer.advance_interface(frame_ms);
+                        #[cfg(not(windows))]
+                        let pause_vm = false;
+                        if !pause_vm {
+                            let _rep = self.vm_worker.send_frame_ms_sync(frame_ms);
+                        }
 
                         // Match the original engine: script contexts run before text and motion updates.
                         self.finish_frame();
@@ -485,8 +518,24 @@ impl App {
                                 }
                             }
                             match event.physical_key {
+                                #[cfg(windows)]
+                                PhysicalKey::Code(KeyCode::F6) => {
+                                    let w = self.window();
+                                    if w.fullscreen().is_none() {
+                                        w.set_maximized(false);
+                                        restore_window(w, self.virtual_size, None);
+                                    } else {
+                                        self.windowed_restore = Some(WindowedRestoreState {
+                                            size: PhysicalSize::new(self.virtual_size.0, self.virtual_size.1),
+                                            pos: None,
+                                        });
+                                        gd_write(&self.game_data).set_render_flag(0);
+                                    }
+                                    return;
+                                }
                                 #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
-                                PhysicalKey::Code(KeyCode::F7) if gd_write(&self.game_data).save_manager.sakura_text_jump => {
+                                PhysicalKey::Code(KeyCode::F7) if !self.prim_renderer.interface_open()
+                                    && gd_write(&self.game_data).save_manager.sakura_text_jump => {
                                     let (revision, entries) = {
                                         let game = gd_write(&self.game_data);
                                         (game.save_manager.rewind_revision, game.save_manager.rewind_menu.clone())
@@ -544,11 +593,26 @@ impl App {
                         let mut gd = gd_write(&self.game_data);
                         let cursor_move = matches!(event, WindowEvent::CursorMoved { .. });
                         let surface = (self.surface_config.width, self.surface_config.height);
+                        #[cfg(windows)]
+                        if matches!(event, WindowEvent::Resized(_) | WindowEvent::Focused(true)
+                            | WindowEvent::CursorEntered { .. } | WindowEvent::Moved(_)) {
+                            if let Some(pos) = window_fit::pointer(self.window()) {
+                                crate::subsystem::event_handler::map_pointer(&mut gd, surface, self.virtual_size, pos);
+                            } else {
+                                gd.inputs_manager.set_mouse_in(false);
+                            }
+                        }
                         if cursor_move {
                             update_input_events(event, &mut **gd, surface, self.virtual_size);
                         }
                         let input = &gd.inputs_manager;
-                        let consumed = self.prim_renderer.portrait_view.handle_input(
+                        #[cfg(windows)]
+                        let consumed = self.prim_renderer.interface_input(
+                            event, (input.get_cursor_x(), input.get_cursor_y()), input.get_cursor_in(),
+                        );
+                        #[cfg(not(windows))]
+                        let consumed = false;
+                        let consumed = consumed || self.prim_renderer.portrait_view.handle_input(
                             event,
                             (input.get_cursor_x(), input.get_cursor_y()),
                             input.get_cursor_in(),
@@ -846,11 +910,8 @@ impl App {
                 w.set_decorations(true);
                 w.set_maximized(false);
 
-                if let Some(st) = self.windowed_restore.take() {
-                    w.request_inner_size(st.size);
-                    if let Some(pos) = st.pos {
-                        let _ = w.set_outer_position(pos);
-                    }
+                if let Some(saved) = self.windowed_restore.take() {
+                    restore_window(w, self.virtual_size, Some(saved));
                 }
             }
             1 => {
@@ -879,11 +940,8 @@ impl App {
                     w.set_fullscreen(None);
                     w.set_decorations(true);
                     w.set_maximized(false);
-                    if let Some(st) = self.windowed_restore.take() {
-                        w.request_inner_size(st.size);
-                        if let Some(pos) = st.pos {
-                            let _ = w.set_outer_position(pos);
-                        }
+                    if let Some(saved) = self.windowed_restore.take() {
+                        restore_window(w, self.virtual_size, Some(saved));
                     }
                     let mut gd = gd_write(&self.game_data);
                     gd.set_render_flag_local(0);
@@ -977,6 +1035,12 @@ impl App {
             let mut gd = gd_write(&self.game_data);
             for graph_id in gd.motion_manager.take_pending_gpu_graph_unloads() {
                 self.prim_renderer.remove_graph_cache(graph_id);
+            }
+            // Invalidate font-dependent uploads before recovering any evicted originals.
+            #[cfg(windows)]
+            if gd.save_manager.sakura_text_jump {
+                self.prim_renderer.sync_interface_state(&mut gd);
+                self.prim_renderer.sync_options_font(&gd);
             }
             // Graphs whose CPU pixels were evicted must be re-decoded if the GPU copy went away.
             {
@@ -2746,7 +2810,11 @@ impl AppBuilder {
         let visible = wc.visibility;
         let window_builder: WindowAttributes = wc.into(&self.config);
         #[cfg(windows)]
-        let window_builder = window_builder.with_visible(false);
+        let window_builder = window_builder
+            .with_visible(false)
+            .with_inner_size(PhysicalSize::new(self.size.0, self.size.1))
+            .with_resizable(true)
+            .with_min_inner_size(PhysicalSize::new(320u32, 180u32));
         let window = event_loop
             .create_window(window_builder)
             .context("An error occured while building the main game window")?;
@@ -2756,6 +2824,7 @@ impl AppBuilder {
         #[cfg(windows)]
         {
             if let Some(icons) = &game_icons { icons.apply(&window); }
+            restore_window(&window, self.size, None);
             window.set_visible(visible);
         }
         let window = Arc::new(window);

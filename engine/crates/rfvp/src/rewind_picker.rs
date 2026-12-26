@@ -1,9 +1,6 @@
 //! Native modal menu used by the desktop F7 snapshot picker.
 use std::ffi::c_void;
 type Handle = *mut c_void;
-#[repr(C)]
-#[derive(Default)]
-struct Point { x: i32, y: i32 }
 
 #[link(name = "user32")]
 unsafe extern "system" {
@@ -11,7 +8,6 @@ unsafe extern "system" {
     fn DestroyMenu(menu: Handle) -> i32;
     fn AppendMenuW(menu: Handle, flags: u32, id: usize, label: *const u16) -> i32;
     fn GetActiveWindow() -> Handle;
-    fn GetCursorPos(point: *mut Point) -> i32;
     fn TrackPopupMenu(menu: Handle, flags: u32, x: i32, y: i32, reserved: i32, owner: Handle, rect: Handle) -> i32;
 }
 
@@ -44,9 +40,8 @@ pub(super) fn choose(entries: &[(usize, String)]) -> Option<usize> {
                 append(list, 0, first + offset, &label);
             }
         }
-        let mut pos = Point::default();
-        GetCursorPos(&mut pos);
-        let command = TrackPopupMenu(menu, 0x180, pos.x, pos.y, 0, owner, std::ptr::null_mut());
+        let [x, y] = super::window_fit::screen_cursor().unwrap_or_default();
+        let command = TrackPopupMenu(menu, 0x180, x, y, 0, owner, std::ptr::null_mut());
         DestroyMenu(menu);
         entries.get(usize::try_from(command).ok()?.checked_sub(1)?).map(|entry| entry.0)
     }

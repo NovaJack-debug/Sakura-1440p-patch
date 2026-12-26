@@ -49,6 +49,10 @@ pub struct HistoryManager {
 }
 
 impl HistoryManager {
+    pub(crate) fn current_voice(&self) -> Option<i32> {
+        self.current.voice_id
+    }
+
     pub(crate) fn current_content(&self) -> Option<&str> {
         self.current.content.as_deref()
     }

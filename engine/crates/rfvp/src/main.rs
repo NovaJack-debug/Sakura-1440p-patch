@@ -81,8 +81,13 @@ fn parse_cli_nls(value: &str) -> core::result::Result<Nls, String> {
 
 #[cfg(all(not(feature = "no_std"), feature = "gpu-render"))]
 #[derive(Debug, Parser)]
-#[command(name = "rfvp", version, about)]
+#[cfg_attr(all(windows, not(feature = "old_school")), command(name = "Sakura1440", version = sakura_patch::VERSION, about))]
+#[cfg_attr(not(all(windows, not(feature = "old_school"))), command(name = "rfvp", version, about))]
 struct CliArgs {
+    /// Validate this Sakura installation and exit before opening the game.
+    #[cfg(all(windows, not(feature = "old_school")))]
+    #[arg(long)]
+    check: bool,
     /// Original command supplied by Steam via %command%. Never execute it.
     #[arg(long, hide = true)]
     steam_launch: Option<std::path::PathBuf>,
@@ -116,19 +121,23 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[cfg(all(not(feature = "no_std"), feature = "gpu-render"))]
 fn main() -> Result<()> {
-    let result = run_desktop();
+    let args = CliArgs::parse();
+    let result = run_desktop(&args);
     #[cfg(all(windows, not(feature = "old_school")))]
     if let Err(error) = &result {
-        sakura_patch::show_startup_error(error);
+        sakura_patch::startup::note(&format!("failed {error:#}"));
+        if !args.check {
+            sakura_patch::show_startup_error(error);
+        }
     }
     result
 }
 
 #[cfg(all(not(feature = "no_std"), feature = "gpu-render"))]
-fn run_desktop() -> Result<()> {
+fn run_desktop(args: &CliArgs) -> Result<()> {
     // let _profiler = dhat::Profiler::new_heap();
     // env_logger::init();
-    let args = CliArgs::parse();
+
     if let Some(project_dir) = args.project_dir.as_deref() {
         set_base_path(project_dir);
     }
@@ -136,9 +145,20 @@ fn run_desktop() -> Result<()> {
     #[cfg(all(windows, not(feature = "old_school")))]
     let patch = sakura_patch::SakuraPatch::detect(args.project_dir.as_deref())?;
     #[cfg(all(windows, not(feature = "old_school")))]
-    let parser = match &patch {
-        Some(patch) => patch.load_script()?,
-        None => load_script(nls)?,
+    let (parser, patch) = match patch {
+        Some(patch) => {
+            let parser = patch.load_script()?;
+            let resources = patch.resources(args.steam_launch.as_deref(), args.check)?;
+            if args.check {
+                sakura_patch::startup::note("check ok");
+                return Ok(());
+            }
+            (parser, Some((patch, resources)))
+        }
+        None if args.check => anyhow::bail!(
+            "E100 请使用 Sakura1440-CN、Sakura1440-JP 或 Sakura1440-Steam 启动检查。"
+        ),
+        None => (load_script(nls)?, None),
     };
     #[cfg(not(all(windows, not(feature = "old_school"))))]
     let parser = load_script(nls)?;
@@ -154,9 +174,10 @@ fn run_desktop() -> Result<()> {
         .with_parser(parser)
         .with_text_hidpi_enabled(args.text_hidpi);
     #[cfg(all(windows, not(feature = "old_school")))]
-    if let Some(patch) = patch {
-        let app = patch.configure(app.with_system_font(true), args.steam_launch.as_deref())?;
-        (*app.build()?).run();
+    if let Some((patch, resources)) = patch {
+        let app = patch.configure(app.with_system_font(true), resources)?.build()?;
+        sakura_patch::startup::note("launch ok");
+        (*app).run();
         return Ok(());
     }
     app.with_vfs(nls)?.with_system_font(args.system_font).run();

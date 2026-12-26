@@ -315,6 +315,11 @@ impl VfsFile {
         let filename_table_offset = entries_offset
             .checked_add(entries_len)
             .ok_or_else(|| anyhow!("pack metadata overflow"))?;
+        // Reject a truncated index before allocating from the on-disk counts.
+        let data_start = filename_table_offset + filename_table_size;
+        if data_start > source.len() {
+            bail!("pack index extends past the end of the file");
+        }
         let filename_table =
             Self::read_filename_table(source, filename_table_offset, filename_table_size, nls)?;
 
@@ -331,15 +336,19 @@ impl VfsFile {
             let data_off = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]) as u64;
             let data_size = u32::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]) as u64;
 
-            if let Some(name) = filename_table.get(&name_off) {
-                entries.insert(
-                    name.clone(),
-                    VfsEntry {
-                        offset: data_off,
-                        size: data_size,
-                    },
-                );
+            if (data_size != 0 && data_off < data_start) || data_off + data_size > source.len() {
+                bail!("pack entry outside the data section");
             }
+            let name = filename_table.get(&name_off)
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| anyhow!("invalid pack filename offset"))?;
+            entries.insert(
+                name.clone(),
+                VfsEntry {
+                    offset: data_off,
+                    size: data_size,
+                },
+            );
         }
 
         Ok((file_count, filename_table_size, entries))
@@ -855,4 +864,20 @@ mod tests {
         stream.read_to_end(&mut rest).unwrap();
         assert_eq!(rest, b"456789");
     }
+}
+
+#[cfg(all(test, windows, not(feature = "no_std"), not(feature = "psx")))]
+#[test]
+fn sakura_preflight_rejects_bad_pack_bounds() {
+    let mut vfs = Vfs::new(Nls::ShiftJIS).unwrap();
+    assert!(vfs.add_pack_bytes("graph", vec![255; 8]).is_err());
+    let mut pack = vec![1,0,0,0, 2,0,0,0, 0,0,0,0, 22,0,0,0, 1,0,0,0, b'a',0];
+    assert!(vfs.add_pack_bytes("graph", pack.clone()).is_err());
+    pack.push(0);
+    for (byte, wrong) in [(8, 1), (12, 21), (21, 1)] {
+        let mut invalid = pack.clone();
+        invalid[byte] = wrong;
+        assert!(vfs.add_pack_bytes("graph", invalid).is_err());
+    }
+    vfs.add_pack_bytes("graph", pack).unwrap();
 }

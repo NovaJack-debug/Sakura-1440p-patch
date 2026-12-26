@@ -2,7 +2,26 @@
 
 项目使用 [UPSTREAM](../UPSTREAM) 中固定的 RFVP 提交。[上游源码](https://github.com/xmoezzz/rfvp/tree/1f0c2795f26e3a7d705980f7de2a8891a513281c)
 
-`engine/` 保留经过修改的 Rust 文件和依赖锁文件，目录结构与 RFVP 一致。这套文件对应汉化版。构建日文版时，脚本在同一份源码上应用 [日文版差异](../patches/ja-jp.patch)，以复现 1.00 日文启动器的源码。
+`engine/` 保留经过修改的 Rust 文件和依赖锁文件，目录结构与 RFVP 一致。构建日文版时，脚本在同一份源码上应用 [日文版差异](../patches/ja-jp.patch)。日文版保留独立的读档恢复条件，各版共同维护待写入的剧情和回跳历史。
+
+## 1.30 界面、回跳和脚本兼容
+
+- **界面**　[界面设置](../engine/crates/rfvp/src/rendering/sakura_interface.rs)写入各版本数据目录的 `interface.txt`。界面字体和字号可分别跟随正文。独立字号为 70%～150%，每次调整 5%。[存读档和鉴赏](../engine/crates/rfvp/src/rendering/sakura_menus.rs)按图集名称、尺寸和像素校验值识别，重画上传副本中的操作文字。未识别的替换图保留原样。存档内容、数字图块、曲名、缩略图、锁定项和 Esc 菜单不变。
+- **窗口**　[窗口适配](../engine/crates/rfvp/src/window_fit.rs)按显示器工作区、标题栏和边框计算窗口大小。F6 退出全屏或最大化，按 1280×720 的上限等比复位并居中。F11 保留原窗口位置和大小。黑边不接收点击或滚轮，跨到黑边松开鼠标会解除按下状态。
+- **脚本**　[指令定位](../engine/crates/rfvp/src/script/sakura_layout.rs)在普通脚本上解析对白、LOG、存档返回点、字体菜单和镜头调用。LOG 定位失败时仍可使用已核验的 F7 快照。对白捕获位置不明确时停用回跳。镜头或字体指令校验失败时报告 E208。仍会核对基础脚本版本和配套汉化资源。
+- **回跳**　[后台压缩](../engine/crates/rfvp/src/sakura_rewind.rs)允许直接恢复尚未压缩的快照。队列满时同步压缩，存档时按顺序完成待处理快照。恢复前过滤不属于目标行的语音。手动档、存读档页的八个轮换自动档 361～368、继续页的快速档 902 和退出自动档 905 各有独立索引，共用本地历史存储。Steam 云只同步剧情存档和全局进度。
+
+### 第三方 HCB
+
+[兼容解析](../engine/crates/rfvp/src/sakura_compat.rs)读取可选的 `Sakura.hcb.rfvp-rewind.json`，最多 16 KiB。支持 `rfvp-rewind/1`～`rfvp-rewind/3`。第三版普通脚本用 `plain`，回跳脚本用 `hcb`。[版本表](../engine/crates/rfvp/src/rewind-games.json)供兼容说明工具使用，播放器只采用编译时内置的版本表。日文和萌译 v0.1.8 共用普通 HCB，另有萌译 v0.2.0、Steam 基础版和官方补丁版。
+
+说明缺失或核对失败时，继续检查追加代码和已知旧版。旧版两处历史写入只覆盖 5 字节，后面的 3 字节仍是原指令。生成说明时应记录实际覆盖长度。只在内存中移除追加区和还原指令，完整 SHA-256 必须与支持的普通脚本一致。不会执行第三方回跳代码或改写磁盘上的脚本。无法验证时报告 E207。
+
+### 启动前检查
+
+在启动器所在目录运行 `./Sakura1440-CN.exe --check`，日文版和 Steam 版分别换成 `Sakura1440-JP.exe`、`Sakura1440-Steam.exe`。可用 `--project-dir` 指定游戏目录。检查读取脚本、汉化文件和资源包索引，通过自动删除的临时文件测试写入权限。不会打开游戏窗口、播放音频或导入 Steam 存档。索引检查不覆盖每一张图片或每段影片的内容。
+
+成功返回 0，失败返回非零。日志在启动器旁的同名 `.launch.log`，写入失败时尝试 `%TEMP%\Sakura1440`。E201～E203 检查脚本和入口是否配套，E214 检查 Steam 启动参数，E301～E302 检查资源文件，E401～E403 检查数据和存档目录权限。
 
 ## 1.27 Steam 官中
 
@@ -19,19 +38,22 @@
 | 字体选择、字形排版与字体栏宽度 | [text_manager.rs](../engine/crates/rfvp/src/subsystem/resources/text_manager.rs)、[text.rs](../engine/crates/rfvp/src/subsystem/components/syscalls/text.rs) |
 | 存档、读档和历史回跳 | [save_manager.rs](../engine/crates/rfvp/src/subsystem/resources/save_manager.rs)、[vm_runner.rs](../engine/crates/rfvp/src/vm_runner.rs)、[sakura_jump_delta.rs](../engine/crates/rfvp/src/sakura_jump_delta.rs) |
 
-先修改 `engine/` 下的文件。如果公共改动与日文版差异落在同一段代码，一并更新差异文件。新增构建产物前，分别验证两版均能启动并显示标题画面。
+先修改 `engine/` 下的文件。如果公共改动与日文版差异落在同一段代码，一并更新差异文件。发布前，分别验证三种入口能启动并显示标题画面。
 
 ## 构建
 
-准备 Git、Python 3.10 或更新版本、Rust 和 LLVM-MinGW。在 Windows PowerShell 中将 LLVM-MinGW 的 `bin` 放入 `PATH`，确认 `x86_64-w64-mingw32-gcc` 可用。1.00 使用 Rust 1.100.1、`x86_64-pc-windows-gnu` 和 LLVM-MinGW 20261117 MSVCRT。
+准备 Git、Python 3.10 或更新版本、Rust 和 LLVM-MinGW。在 Windows PowerShell 中将 LLVM-MinGW 的 `bin` 放入 `PATH`，确认 `x86_64-w64-mingw32-gcc` 和 `x86_64-w64-mingw32-windres` 可用。1.30 使用 Rust 1.100.1、`x86_64-pc-windows-gnu` 和 LLVM-MinGW 20261117 MSVCRT。
+
+[SAKURA_VERSION](../engine/crates/rfvp/SAKURA_VERSION) 统一控制 ZIP 名称、Windows 文件版本、`--version` 和启动日志中的补丁版本。更新版本后同步修改三份使用说明的首行。Cargo.toml 中保留 RFVP 上游版本。
 
 ```powershell
 rustup target add x86_64-pc-windows-gnu
 python .\tools\build.py --edition CN
 python .\tools\build.py --edition JP
+python .\tools\build.py --edition STEAM
 ```
 
-脚本从 GitHub 获取固定版本的 RFVP 源码，应用当前仓库的修改，然后运行 Cargo。发行 ZIP 写入 `dist/`。Rust 编译时会将本机源码和依赖路径改写为通用路径。要从已有的上游 ZIP 构建，可传入 `--upstream-archive 路径`。
+脚本从 GitHub 获取固定版本的 RFVP 源码，应用当前仓库的修改，然后运行 Cargo。发行 ZIP 写入 `dist/`。Rust 编译时会将本机源码和依赖路径改写为通用路径。要从已有的上游 ZIP 构建，可传入 `--upstream-archive 路径`。支持 GitHub API zipball 和以完整提交号为目录后缀的源码包。
 
 汉化版还使用同一套 LLVM-MinGW 的 `i686-w64-mingw32-gcc` 构建字幕辅助程序。它在播放 OP 时调用用户原汉化安装自带的 32 位 libass 和 ASS 字幕。字幕按影片的播放时间绘制，并与影片一起缩放。[libass](https://github.com/libass/libass)
 
@@ -44,16 +66,16 @@ python .\tools\build.py --edition JP --prepare-only
 
 ## 验证
 
-两版各使用一份测试存档。确认标题画面、首张 CG 的自动缩放、手动缩放、LOG 回跳和重新启动后读档。汉化版再检查字体切换及读档后立即手动存档。反馈问题时请附补丁版别、游戏版本和复现操作。
+用解压出的启动器分别对日文原版、萌译两版和 Steam 两版执行 `--check`。在独立测试目录确认标题画面、界面设置、首张 CG 的自动缩放、手动缩放、LOG 回跳和重新启动后读档。汉化版再检查字体切换及读档后立即手动存档。反馈问题时请附补丁版别、游戏版本和复现操作。
 
 1.23 使用 RFVP 引擎记录当前对白的 VM、镜头、渐变和历史状态。LOG 只索引已经结束的对白，最近完成的一行为第 0 项。快进经过的对白也在输入或清理阶段捕获。相邻快照共享内容相同的压缩块，会话内共用 32 MiB 预算。引擎兼容读取含 RWH1 或 RWH2 历史块的旧存档，重新启动并读档后可从 LOG 或 F7 继续回跳。已有旧档从读档后的对白开始积累历史。实现见 [sakura_rewind.rs](../engine/crates/rfvp/src/sakura_rewind.rs)，设计参考[上游 1.10 引擎回跳](https://github.com/NovaJack-debug/fvp-text-jump/blob/1.10/docs/engine-rewind.md)。旧版 1.05 字节码保留在历史地址，供旧存档恢复执行。[对应源码](https://github.com/NovaJack-debug/fvp-text-jump/tree/acad8400d531d0e00298e0f4d4c9a95c81a4d468)
 
 1.23 在游戏窗口按 F7 可浏览本次游玩的快照，最新对白排在最前。超过 32 条时按页显示，可用鼠标或方向键选择，按 Esc 取消。F7 可以访问仍在内存预算内、已经滚出游戏 LOG 的快照。
 
 
-## 手动存档的共享历史
+## 存档的共享历史
 
-每个版本数据目录下的 `rewind-history/` 独立管理 256 MiB 磁盘预算。保存手动槽位时，引擎先写普通剧情存档，再将压缩块按 SHA-256 存为 `.blk`。槽位索引 `NNN.idx` 记录剧情存档摘要、对白标签、顺序和块引用。重启后，读档时校验索引与剧情存档是否匹配，并验证引用块的摘要。缺少或损坏的历史只影响回跳。
+每个版本数据目录下的 `rewind-history/` 独立管理 256 MiB 磁盘预算。保存手动档、快速档或自动档时，引擎先写普通剧情存档，再将压缩块按 SHA-256 存为 `.blk`。槽位索引 `NNN.idx` 记录剧情存档摘要、对白标签、顺序和块引用。重启后，读档时校验索引与剧情存档是否匹配，并验证引用块的摘要。缺少或损坏的历史只影响回跳。
 
 写入和回收使用目录级独占文件锁。块和索引通过同目录临时文件替换。覆盖或删除槽位后，引擎回收失去引用的块。索引和压缩块的文件长度总和超过预算时，按写入时间从早到晚移除槽位历史，其他槽位仍引用的块会保留。手动复制存档或迁移到新电脑时，应整组复制同版本的 `save/` 和 `rewind-history/`。[共享存储实现](../engine/crates/rfvp/src/sakura_rewind_store.rs)
 
@@ -102,7 +124,7 @@ vm_runner.rs 每帧读取引擎处理过的 Ctrl 键状态，交给 BGM 与 SE �
 
 ## 1.26 自适应文字
 
-app.rs 在游戏窗口处理 Alt + 上下方向键、主键盘 0 和 S。sakura_patch.rs 按版本绑定 Chinese、Chinese-v020 或 Japanese 下的 reading.txt。字号比例和样式独立于存档，读取存档和回跳后根据当前偏好重排。
+app.rs 在游戏窗口处理 Alt + 上下方向键、主键盘 0 和 S。sakura_patch.rs 按版本绑定 Chinese、Chinese-v020、Japanese、Steam-CN 或 Steam-CN-118 下的 reading.txt。字号比例和样式独立于存档，读取存档和回跳后根据当前偏好重排。
 
 text_manager.rs 保留 1.25 对正文、长叙述及 LOG 的字距修正，新增 330×99 姓名栏。脚本原始字号参与识别，随后按比例重新测量、排版。长姓名换行或页面超高时按两像素递减，最低为 LOG 22、其余 21。逐字进度按已显示列数比例换算，保留等待点索引。字体选择菜单不参与缩放。
 

@@ -105,10 +105,17 @@ impl VmRunner {
 
         #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
         if let Some((revision, index)) = game.save_manager.rewind_choice.take() {
-            if !game.save_manager.is_should_load() && revision == game.save_manager.rewind_revision && self.rewind.restore(index, game, &mut self.tm)? {
-                self.waiting_for_jump_input = true;
-                return Ok(VmTickReport::default());
+            if let Some(sites) = &parser.sakura.rewind {
+                if !game.save_manager.is_should_load() && revision == game.save_manager.rewind_revision
+                    && self.rewind.restore(index, game, &mut self.tm, sites)? {
+                    self.waiting_for_jump_input = true;
+                    return Ok(VmTickReport::default());
+                }
             }
+        }
+        #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+        if game.save_manager.sakura_text_jump {
+            self.rewind.poll_compression(game);
         }
         #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
         if self.waiting_for_jump_input {
@@ -180,10 +187,12 @@ impl VmRunner {
                                 // The script saved immediately before ThreadNext at this site.
                                 // On any load of that checkpoint, the original FVP returns True
                                 // so the script restores the scene instead of saving it again.
-                                for context in &mut s.vm.contexts {
-                                    if context.cursor == 0x37aaf {
-                                        context.cursor = 0x37ab5;
-                                        context.return_value = crate::script::Variant::True;
+                                if let Some([saved, resume]) = parser.sakura.checkpoint {
+                                    for context in &mut s.vm.contexts {
+                                        if context.cursor == saved {
+                                            context.cursor = resume;
+                                            context.return_value = crate::script::Variant::True;
+                                        }
                                     }
                                 }
                             }
@@ -203,10 +212,15 @@ impl VmRunner {
                                         self.waiting_for_jump_input = true;
                                     }
                                     game.history_manager = Default::default();
-                                    self.rewind = sakura_rewind::History::for_slot(game.save_manager.history_dir.as_deref(), slot, &bytes).unwrap_or_else(|err| {
-                                        log::warn!("slot {slot}: invalid rewind history: {err}");
+                                    self.rewind = if parser.sakura.rewind.is_some() {
+                                        sakura_rewind::History::for_slot(game.save_manager.history_dir.as_deref(), slot, &bytes)
+                                            .unwrap_or_else(|err| {
+                                                log::warn!("slot {slot}: invalid rewind history: {err}");
+                                                Default::default()
+                                            })
+                                    } else {
                                         Default::default()
-                                    });
+                                    };
                                     game.save_manager.prepared_rewind = self.rewind.clone();
                                     self.rewind.refresh_menu(game);
                                     match crate::subsystem::save_state::read_sakura_state(&bytes) {
@@ -462,9 +476,11 @@ impl VmRunner {
         while !self.tm.get_context_should_break(tid) {
             uefi_vm_stage!("[UEFI] run_one_context before dispatch tid={}", tid);
             #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
-            if game.save_manager.sakura_text_jump && self.rewind.before_opcode(tid, game, &mut self.tm)? {
-                self.waiting_for_jump_input = true;
-                break;
+            if let Some(sites) = &parser.sakura.rewind {
+                if game.save_manager.sakura_text_jump && self.rewind.before_opcode(tid, game, &mut self.tm, sites)? {
+                    self.waiting_for_jump_input = true;
+                    break;
+                }
             }
             let result = self.tm.context_dispatch_opcode(tid, game, parser);
             uefi_vm_stage!("[UEFI] run_one_context after dispatch tid={}", tid);
@@ -559,10 +575,8 @@ impl VmRunner {
 mod tests;
 
 #[cfg(all(test, windows))]
-#[test]
-fn sakura_ctrl_skip_voice() {
+fn test_game_with_audio() -> GameData {
         use std::collections::HashSet;
-        use crate::subsystem::resources::input_manager::KeyCode;
         use anyhow::Result;
         use crate::host_api::{AudioParams, AudioStreamId};
         use crate::rfvp_audio::{AudioBackend, AudioManager, SoundSource, Tween};
@@ -585,9 +599,18 @@ fn sakura_ctrl_skip_voice() {
 
         let audio = std::sync::Arc::new(audio);
         let mut game = GameData::default();
-        game.set_halt(true);
         game.bgm_player = crate::audio_player::BgmPlayer::new(audio.clone());
         game.se_player = crate::audio_player::SePlayer::new(audio);
+        game
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn sakura_ctrl_skip_voice() {
+        use crate::subsystem::resources::input_manager::KeyCode;
+        use crate::rfvp_audio::Tween;
+        let mut game = test_game_with_audio();
+        game.set_halt(true);
         let mut runner = VmRunner::new(ThreadManager::new());
         let mut parser = Parser::default();
         for (slot, path) in [(1, "bgm/01"), (3, "voice/03000010")] {

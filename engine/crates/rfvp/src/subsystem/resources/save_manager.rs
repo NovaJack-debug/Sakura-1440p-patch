@@ -362,6 +362,14 @@ impl SaveManager {
         self.save_requested = true;
     }
 
+    // In addition to manual slots the AUTO SAVE page cycles SaveCreate(3,
+    // slot) through 361..=368. CONTINUE uses SaveWrite(902/905). Exclude
+    // script-internal saves, including 901/906 and the old 600..664 slots.
+    #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+    fn keeps_history(&self, slot: u32) -> bool {
+        self.sakura_text_jump && matches!(slot, 0..=368 | 902 | 905)
+    }
+
     pub(crate) fn is_sakura_checkpoint(&self, _slot: u32) -> bool {
         #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
         if self.sakura_text_jump {
@@ -516,7 +524,7 @@ impl SaveManager {
                 .write(&to, &bytes)
                 .map_err(|err| anyhow!("write {to}: {err:?}"))?;
             #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
-            if let Some(dir) = self.history_dir.as_deref().filter(|_| dst <= 360 && src != dst) {
+            if let Some(dir) = self.history_dir.as_deref().filter(|_| self.keeps_history(dst) && src != dst) {
                 if let Err(e) = crate::vm_runner::sakura_rewind::History::for_slot(Some(dir), src, &bytes)
                     .and_then(|history| history.persist(dir, dst, &bytes)) { log::warn!("copy rewind history: {e}"); }
             }
@@ -745,7 +753,7 @@ impl SaveManager {
         let slot = self.current_save_slot;
         if let Some(storage) = self.storage() {
             #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
-            let archived = if self.sakura_text_jump && slot <= 360 {
+            let archived = if self.keeps_history(slot) {
                 if self.history_dir.is_some() { crate::vm_runner::sakura_rewind::History::strip_archive(bytes)? } else { self.prepared_rewind.attach_to(bytes)? }
             } else { None };
             #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
@@ -755,7 +763,7 @@ impl SaveManager {
                 .write(&path, bytes)
                 .map_err(|err| anyhow!("write {path}: {err:?}"))?;
             #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
-            if let Some(dir) = self.history_dir.as_deref().filter(|_| slot <= 360 && self.sakura_text_jump) {
+            if let Some(dir) = self.history_dir.as_deref().filter(|_| self.keeps_history(slot)) {
                 if let Err(err) = self.prepared_rewind.persist(dir, slot, bytes) {
                     log::warn!("slot {slot}: writing rewind history: {err}");
                 }
@@ -999,6 +1007,20 @@ mod tests {
     #[cfg(feature = "no_std")]
     use alloc::string::ToString;
     use super::*;
+
+    #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+    #[test]
+    fn sakura_history_only_follows_player_slots() {
+        let mut manager = SaveManager::new();
+        assert!(!manager.keeps_history(902));
+        manager.sakura_text_jump = true;
+        for slot in [0, 1, 360, 361, 368, 902, 905] {
+            assert!(manager.keeps_history(slot), "slot {slot}");
+        }
+        for slot in [369, 600, 663, 800, 900, 901, 903, 904, 906, 999] {
+            assert!(!manager.keeps_history(slot), "slot {slot}");
+        }
+    }
 
     #[test]
     fn a_slot_file_header_round_trips() {

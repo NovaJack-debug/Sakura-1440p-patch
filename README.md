@@ -4,6 +4,16 @@
 
 为《樱花萌放。》（さくら、もゆ。）提供 Windows 64 位的 2560 × 1440 内部渲染。补丁以 RFVP 为基础，支持 Steam 官中基础版和官方补丁版、日文原版、萌译汉化 v0.1.8+HS 和萌译汉化 v0.2.0_0222_fix1。
 
+## 1.30 更新
+
+- 在 **OPTION → 界面设置**（日文版「表示設定」）中预览字体和字号。默认跟随正文字体，界面字号独立为 100%。可单独调整到 70%～150%，也可让字号跟随正文。
+- 设置、标题菜单、确认框、对话框右侧功能区、存读档和鉴赏页的文字支持字体切换。可以开启按钮宽度自适应和缺字回退，也可选择保留标题菜单的英文艺术字。
+- **快速档和自动档也能保留回跳历史**。快照在后台压缩，修复回跳后可能重播上一句语音的问题。
+- 自动适应桌面可用空间。按 **F6** 恢复窗口并居中，按 **F11** 切换全屏。点击黑边或在黑边滚动鼠标不会操作游戏。
+- 动态定位 LOG、F7、字体菜单和镜头修复指令。支持核验部分第三方回跳脚本，新增 [启动前检查与诊断日志](docs/development.md#启动前检查)。
+
+升级前请备份对应版本的数据目录。Steam 云用户还需备份游戏根目录的 `save`。退出游戏后，将对应版本的文件夹合并到原位置，保留自己的存档、回跳历史和设置。萌译版请同时更新 `sakura-op-ass.exe`。
+
 ## 1.27 更新
 
 - 新增 Steam 官中 v1.0.2 与官方补丁 v1.18.2 支持。通过 Steam 库启动高清程序，沿用游戏计时和 Steam 云。原版和两种脚本版本分别存档。
@@ -21,14 +31,14 @@
 
 ## 下载和使用
 
-Steam 官中、日文版和萌译汉化版见 [1.27 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.27)。三版全解锁存档见 [1.11 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.11)。
+Steam 官中、日文版和萌译汉化版见 [1.30 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.30)。三版全解锁存档见 [1.11 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.11)。
 
 | 下载包 | 游戏版本 | 本地模式存档目录 |
 | --- | --- | --- |
-| `Sakura1440-Steam-1.27.zip` | Steam 官中 v1.0.2 / v1.18.2 | `Steam-CN/save` 或 `Steam-CN-118/save` |
-| `Sakura1440-JP-1.27.zip` | 日文原版 | `Japanese/save` |
-| `Sakura1440-CN-1.27.zip` | Windows 汉化 v0.1.8+HS | `Chinese/save` |
-| `Sakura1440-CN-1.27.zip` | Windows 汉化 v0.2.0_0222_fix1 | `Chinese-v020/save` |
+| `Sakura1440-Steam-1.30.zip` | Steam 官中 v1.0.2 / v1.18.2 | `Steam-CN/save` 或 `Steam-CN-118/save` |
+| `Sakura1440-JP-1.30.zip` | 日文原版 | `Japanese/save` |
+| `Sakura1440-CN-1.30.zip` | Windows 汉化 v0.1.8+HS | `Chinese/save` |
+| `Sakura1440-CN-1.30.zip` | Windows 汉化 v0.2.0_0222_fix1 | `Chinese-v020/save` |
 
 1. 将 ZIP 内的整个文件夹解压到包含 `Sakura.hcb` 的游戏目录。
 2. Steam 玩家请按[启动选项说明](docs/usage-steam.txt)设置完整路径和 `--steam-launch %command%`，再从库启动。其他版本直接运行解压后的启动器。日文与汉化版可同时安装。
@@ -58,14 +68,14 @@ Steam 官中、日文版和萌译汉化版见 [1.27 Release](https://github.com/
 
 ## 主要功能
 
-- 2560 × 1440 的内部渲染，支持高分辨率文字、立绘和 CG。窗口大小沿用游戏设定。
+- 2560 × 1440 的内部渲染，支持高分辨率文字、立绘和 CG。窗口会适应当前显示器的可用空间。
 - ALBUM → BUSTSHOT MODE 支持用滚轮围绕指针缩放人物（12.5%～400%），按住中键拖动，Q / E 旋转，按 Home 恢复默认构图。
 - 修复 LOG 回跳后镜头距离变化的问题。更新后新生成的回跳点会保存镜头位置和运动进度。
 - 修复 CG 自动及手动缩放时的短暂重影，优化 CG 解码和遮罩转场。
 - 修复全屏片头被裁切的问题，改善 OP1 和 OP2 的 WMV 解码缓冲。
 - 中文版可使用原汉化安装中的 ASS 字幕、字体和 libass 渲染 OP1 与 OP2 的歌词特效。
 - 在 LOG 中点击台词正文回到该次对白，点击头像或喇叭重播语音。按 F7 可选择仍在历史中的较早对白。
-- 手动存档会保留回跳历史，重启后读档也能继续回跳。同一版本的存档槽共享压缩数据，磁盘预算为 256 MiB。备份时请一起复制版本目录中的 `save` 和 `rewind-history`。
+- 手动档、快速档和自动档都会保留本机回跳历史，重启后读档也能继续回跳。同一版本的存档槽共享压缩数据，磁盘预算为 256 MiB。备份时请一起复制实际使用的 `save` 和本机版本目录中的 `rewind-history`。
 - 日文版和汉化版均支持系统字体选择及长字体名称自适应显示。汉化版保留旧档读入后手动存档的修复。
 
 更新记录见 [CHANGELOG.md](CHANGELOG.md)。

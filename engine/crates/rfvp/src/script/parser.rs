@@ -77,8 +77,14 @@ pub type SyscallMap = HashMap<usize, Syscall>;
 #[cfg(feature = "no_std")]
 pub type SyscallMap = BTreeMap<usize, Syscall>;
 
+#[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+#[path = "sakura_layout.rs"]
+pub(crate) mod sakura;
+
 #[cfg_attr(not(feature = "old_school"), derive(Debug, Clone, Default))]
 pub struct Parser {
+    #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+    pub(crate) sakura: sakura::Layout,
     #[cfg(not(feature = "old_school"))]
     pub buffer: Arc<Vec<u8>>,
     #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render", not(feature = "old_school")))]
@@ -132,16 +138,8 @@ impl Parser {
                 return false;
             }
             while cursor < address {
-                // HCB opcodes are a byte, with fixed-width operands except
-                // PushString, whose first operand is its byte length.
-                let operands = match code[cursor] {
-                    0x02 | 0x06 | 0x07 | 0x0a | 0x0d => 4,
-                    0x01 | 0x03 | 0x0b | 0x0f | 0x11 | 0x15 | 0x17 => 2,
-                    0x0c | 0x10 | 0x12 | 0x16 | 0x18 => 1,
-                    0x0e => 1 + code[cursor + 1] as usize,
-                    _ => 0,
-                };
-                cursor += 1 + operands;
+                let Some(next) = sakura::next(code, cursor) else { return false };
+                cursor = next;
             }
             if cursor != address {
                 return false;
@@ -197,6 +195,8 @@ impl Parser {
             let buffer = Arc::new(buffer);
             uefi_parser_stage!("[UEFI] Parser::from_bytes after Arc::new");
             let mut parser = Parser {
+                #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+                sakura: Default::default(),
                 buffer,
                 #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render", not(feature = "old_school")))]
                 translated_strings: None,
@@ -241,6 +241,8 @@ impl Parser {
     #[cfg(feature = "old_school")]
     fn from_source(source: Box<dyn HcbByteSource>, nls: Nls) -> Result<Self> {
         let mut parser = Parser {
+            #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+            sakura: Default::default(),
             source,
             window: core::cell::UnsafeCell::new(FetchWindow { start: 0, len: 0, bytes: [0; 32] }),
             nls,
@@ -814,19 +816,10 @@ mod paged_operand_tests {
 
 // One script per player process. Read the UTF-16 character pairs as data only.
 #[cfg(not(feature = "no_std"))]
-pub(crate) static STEAM_MAP: std::sync::OnceLock<(HashMap<char, char>, bool)> = std::sync::OnceLock::new();
-
-#[cfg(not(feature = "no_std"))]
-pub(crate) fn steam_offsets() -> (usize,usize) {
-    match STEAM_MAP.get() {
-        Some((_,true)) => (0x432, 0xa1c0d - 0x8af07),
-        Some((_,false)) => (0x394, 0x44a),
-        None => (0,0),
-    }
-}
+pub(crate) static STEAM_MAP: std::sync::OnceLock<HashMap<char, char>> = std::sync::OnceLock::new();
 
 #[cfg(not(feature = "no_std"))]
 pub(crate) fn localize(text: String) -> String {
-    let Some((map,_)) = STEAM_MAP.get() else { return text };
+    let Some(map) = STEAM_MAP.get() else { return text };
     text.chars().map(|c| map.get(&c).copied().unwrap_or(c)).collect()
 }

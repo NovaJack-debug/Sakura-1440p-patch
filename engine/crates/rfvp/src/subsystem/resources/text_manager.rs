@@ -325,7 +325,7 @@ impl LoadedFont {
     }
 }
 
-struct FontFallbackSet {
+pub(crate) struct FontFallbackSet {
     primary: Font,
     preferred_cjk: Vec<Font>,
     fallbacks: Vec<Font>,
@@ -352,11 +352,11 @@ impl FontFallbackSet {
             .map(|font| Self::new(font.clone(),Vec::new(),Vec::new()))
     }
 
-    fn primary(&self) -> &Font {
+    pub(crate) fn primary(&self) -> &Font {
         &self.primary
     }
 
-    fn for_char(&self, ch: char) -> &Font {
+    pub(crate) fn for_char(&self, ch: char) -> &Font {
         // The original engine selects one HFONT for the text style and asks GDI
         // to rasterize every glyph with that face. Therefore the selected primary
         // face must win whenever it actually contains the glyph. A packaged CJK
@@ -1104,7 +1104,7 @@ impl FontEnumerator {
         }
     }
 
-    fn get_font_fallback_set(&self, id: i32) -> FontFallbackSet {
+    pub(crate) fn get_font_fallback_set(&self, id: i32) -> FontFallbackSet {
         let primary = self.get_font(id);
         let prefer_game_cjk = if self.is_font_forced() {
             // The forced font is already the primary; do not re-order CJK

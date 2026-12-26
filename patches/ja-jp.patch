@@ -1,26 +1,6 @@
---- a/crates/rfvp/src/subsystem/resources/save_manager.rs
-+++ b/crates/rfvp/src/subsystem/resources/save_manager.rs
-@@ -785,17 +785,6 @@
-         self.current_save_slot = u32::MAX;
-     }
- 
--    /// A successful Sakura load replaces the prepared scene as well. The
--    /// script can call SaveWrite again before its next SaveCreate checkpoint.
--    #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
--    pub(crate) fn replace_prepared_after_load(&mut self, bytes: Vec<u8>) {
--        self.consume_save_write_result();
--        self.pending_vm_snapshot = None;
--        self.need_save_prepare = false;
--        self.sakura_state_for_save = None;
--        self.local_saved_bytes = Some(bytes.into_boxed_slice());
--    }
--
-     /// Request a load of a save slot (deferred to the engine loop).
-     pub fn request_load(&mut self, slot: u32) {
-         self.should_load = true;
 --- a/crates/rfvp/src/vm_runner.rs
 +++ b/crates/rfvp/src/vm_runner.rs
-@@ -139,10 +139,9 @@
+@@ -186,10 +186,9 @@
                      match snapshot {
                          Ok(Some(mut s)) => {
                              #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
@@ -31,10 +11,10 @@
 +                            if game.save_manager.is_sakura_checkpoint(slot) {
 +                                // The original FVP returns True from ThreadNext on restore.
 +                                // Resume the Sakura checkpoint at that specific return site.
-                                 for context in &mut s.vm.contexts {
-                                     if context.cursor == 0x37aaf {
-                                         context.cursor = 0x37ab5;
-@@ -155,14 +154,10 @@
+                                 if let Some([saved, resume]) = parser.sakura.checkpoint {
+                                     for context in &mut s.vm.contexts {
+                                         if context.cursor == saved {
+@@ -203,14 +202,10 @@
                              } else {
                                  #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
                                  if game.save_manager.sakura_text_jump {
@@ -50,11 +30,3 @@
                                          self.waiting_for_jump_input = true;
                                      }
                                      game.history_manager = Default::default();
-@@ -174,7 +169,6 @@
-                                         Ok(None) => {}
-                                         Err(err) => log::warn!("load: invalid Sakura state for slot {slot}: {err:#}"),
-                                     }
--                                    game.save_manager.replace_prepared_after_load(bytes);
-                                     log::debug!("Sakura restored RFVP slot {slot}");
-                                 }
-                             }

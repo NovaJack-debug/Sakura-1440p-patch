@@ -80,6 +80,17 @@ impl SePlayer {
         self.channels.play(slot, repeat, volume, pan, fade_in, vfs)
     }
 
+    // Use only the current script's preloaded system sounds. Category 4
+    // applies the game's system-effect volume, including mute.
+    #[cfg(windows)]
+    pub(crate) fn play_system_cue(&mut self, path: &str, vfs: &Vfs) -> Result<()> {
+        if let Some(slot) = self.channels.loaded_slot(path) {
+            self.set_type(slot, 4);
+            self.play(slot, false, 1.0, 0.5, Tween::default(), vfs)?;
+        }
+        Ok(())
+    }
+
     pub fn set_volume(&mut self, slot: i32, volume: f32, tween: Tween) {
         self.channels.set_volume(slot, volume, tween);
     }
