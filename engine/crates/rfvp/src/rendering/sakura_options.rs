@@ -20,6 +20,8 @@ mod menus;
 use labels::Language;
 #[path = "sakura_interface.rs"]
 mod interface;
+#[path = "sakura_symbols.rs"]
+mod symbols;
 #[path = "sakura_title.rs"]
 mod title;
 use interface::{Settings, Tab};
@@ -153,9 +155,9 @@ impl Options {
             (1280, 720) if name.starts_with("opt_sheet") => {
                 let page = name.strip_prefix("opt_sheet")?.parse::<usize>().ok()?;
                 let lang = labels::sheet(page, crc)?;
-                subtitle = Some(lang);
                 let mut img = src.clone();
-                sheet(&mut img, self.background.as_ref(), page, lang, &mut items);
+                let markers = sheet(&mut img, self.background.as_ref(), page, lang, &mut items);
+                subtitle = Some((lang, markers));
                 img
             }
             (1230, 744) if name == "opt_parts" => {
@@ -183,10 +185,16 @@ impl Options {
             base.height() * 2,
             image::imageops::FilterType::Nearest,
         );
+        if name == "opt_parts" {
+            symbols::paint_header(&mut out, false);
+        }
         for item in items {
             item.paint(fonts, &mut out, self.applied);
         }
-        if let Some(lang) = subtitle {
+        if let Some((lang, markers)) = subtitle {
+            for (x, y) in markers {
+                symbols::blossom(&mut out, x, y);
+            }
             paint_subtitle(&mut out, lang, fonts, self.applied);
         }
         Some(DynamicImage::ImageRgba8(out))
@@ -273,12 +281,17 @@ impl Label {
             .round()
             .clamp(1., (self.max_height * 2) as f32) as i32;
         let mut size = height as f32 * 1.2;
+        let caption_face = if style.fallback && gap > 0. {
+            fonts.caption_face(text)
+        } else {
+            None
+        };
         let glyphs: Vec<_> = text
             .chars()
             .map(|c| {
                 (
                     if style.fallback {
-                        fonts.for_char(c)
+                        caption_face.unwrap_or_else(|| fonts.for_char(c))
                     } else {
                         fonts.primary()
                     },
@@ -395,7 +408,7 @@ fn sheet(
     page: usize,
     lang: Language,
     items: &mut Vec<Label>,
-) {
+) -> Vec<(u32, u32)> {
     // The overhead wires run diagonally behind the heading. Sample along
     // that direction, staying clear of the dotted rule on scanline 90.
     for j in 59..89 {
@@ -422,9 +435,17 @@ fn sheet(
         }
     }
     items.push(Label::new("HELP", 78, 590, 54, 13, DARK, true).within_height(22));
+    let mut markers = Vec::new();
     let mut caption =
         |text, x: i32, y: i32, w: i32, size: i32| {
             let donor = if page != 3 && y < 445 { bg } else { None };
+            // The voice sheet starts the first label one pixel farther left.
+            // Its marker is aligned with the other sheets, at x=85.
+            if size == 17 {
+                let cx = (x as u32 - 9).max(85);
+                clear(img, donor, cx - 9, y as u32, 18, 8);
+                markers.push((cx, y as u32));
+            }
             clear(
                 img,
                 donor,
@@ -456,6 +477,7 @@ fn sheet(
             }
         }
     }
+    markers
 }
 
 fn buttons(img: &mut RgbaImage, lang: Language, items: &mut Vec<Label>) {
@@ -517,12 +539,12 @@ fn buttons(img: &mut RgbaImage, lang: Language, items: &mut Vec<Label>) {
         }
     };
     let tabs = lang.tabs();
-    group(0, 0, 205, 20, 43, tabs[0]);
-    group(615, 0, 205, 20, 34, tabs[1]);
-    group(0, 20, 205, 20, 23, tabs[2]);
-    group(615, 20, 150, 20, 61, "SAVE");
-    group(0, 40, 150, 20, 63, "LOAD");
-    group(450, 40, 150, 20, 64, "EXIT");
+    for ((x, y, width, icon, _), label) in symbols::HEADER
+        .into_iter()
+        .zip([tabs[0], tabs[1], tabs[2], "SAVE", "LOAD", "EXIT"])
+    {
+        group(x, y, width, 20, icon, label);
+    }
     group(0, 60, 150, 28, 0, lang.reset());
     let rows = lang.controls();
     let mut n = 0;

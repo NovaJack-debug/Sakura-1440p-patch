@@ -3,6 +3,9 @@
 use super::*;
 use image::{imageops, GrayImage, Luma, Pixel};
 
+#[path = "sakura_lettering.rs"]
+mod lettering;
+
 const KEYS: [&str; 5] = ["start", "continue", "album", "option", "end"];
 const CN: [&str; 5] = ["开始游戏", "继续游戏", "鉴赏模式", "游戏设置", "退出"];
 
@@ -121,6 +124,7 @@ fn main_button(
         hot.then_some(w - 12),
     );
     let mut out = imageops::resize(&clean, w * 2, h * 2, imageops::FilterType::Nearest);
+    lettering::main(&mut out, src, index, left..left + width, rule, steam);
     // Extra tracking follows the widely spaced original subtitle, in 2x pixels.
     let gap = if jp {
         38.
@@ -173,15 +177,25 @@ fn caption_strip(
     style: Settings,
 ) -> RgbaImage {
     let mut strip = RgbaImage::new(width * 2, 36);
-    Label::new(caption, 4, 9, width as i32 - 8, 12, WHITE, true)
+    Label::new(caption, 4, 9, width as i32 - 8, 13, WHITE, true)
         .within_height(16)
         .draw(fonts, &mut strip, style, caption, gap);
     let mask = GrayImage::from_fn(strip.width(), strip.height(), |x, y| {
         Luma([strip[(x, y)][3]])
     });
-    let glow = imageops::blur(&mask, 4.);
+    let glow = imageops::blur(&mask, 3.2);
     for (x, y, p) in strip.enumerate_pixels_mut() {
-        let a = (u16::from(glow[(x, y)][0]) * if hot { 19 } else { 14 } / 10).min(210) as u8;
+        // A fraction of a pixel of extra ink protects the thinnest strokes
+        // when the 1440p image is presented in a smaller game window.
+        if x > 0 && y > 0 && x + 1 < mask.width() && y + 1 < mask.height() {
+            let edge = [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]
+                .into_iter()
+                .map(|at| mask[at][0])
+                .max()
+                .unwrap_or(0);
+            *p = Rgba([255, 255, 255, p[3] + edge.saturating_sub(p[3]) / 5]);
+        }
+        let a = (u16::from(glow[(x, y)][0]) * if hot { 15 } else { 10 } / 10).min(180) as u8;
         let mut halo = if steam {
             Rgba([186, 63, 145, a])
         } else {
@@ -308,7 +322,11 @@ fn gallery(
         src.height() * 2,
         imageops::FilterType::Nearest,
     );
-    for (x, pair) in labels {
+    for (offset, (x, pair)) in labels.into_iter().enumerate() {
+        if style.keep_art {
+            let index = first + offset;
+            lettering::album(&mut out, src, index, x..x + spans[index].1, rule, steam);
+        }
         for frame in 0..16 {
             let y = frame * 57 + if style.keep_art { rule + 1 } else { 0 };
             imageops::overlay(
@@ -419,6 +437,25 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    // A nearest-neighbour enlargement has identical left/right pixels
+    // in every source cell, even if the source was already antialiased.
+    fn assert_native_edges(
+        img: &RgbaImage,
+        cols: std::ops::Range<u32>,
+        rows: std::ops::Range<u32>,
+        name: &str,
+    ) {
+        let mut edges = 0;
+        for y in rows {
+            for x in cols.clone() {
+                if img[(x * 2, y * 2)] != img[(x * 2 + 1, y * 2)] {
+                    edges += 1;
+                }
+            }
+        }
+        assert!(edges > 45, "low-resolution heading {name}: {edges}");
+    }
+
     // Supply unmodified title_*.art NVSG entries alongside opt_sheet3.nvsg.
     #[test]
     #[ignore = "requires local title menu fixtures"]
@@ -450,6 +487,8 @@ mod tests {
             let style = Settings::default();
             for (index, key) in KEYS.iter().enumerate() {
                 let mut first = None;
+                let mut first_heading = None;
+                let mut heading_start = 0;
                 for n in 0..=15 {
                     let name = if n == 0 {
                         format!("title_{key}")
@@ -471,13 +510,31 @@ mod tests {
                     let id = Page::identify(&name).unwrap();
                     let out = id.render(src, lang, &fonts[0], style).unwrap();
                     assert_eq!(out.dimensions(), (2 * src.width(), 2 * src.height()));
-                    // Check the entire heading and, on hover, the underline.
-                    for (i, j, p) in src
-                        .enumerate_pixels()
-                        .take_while(|&(_, j, _)| j < rule + u32::from(n > 0))
-                    {
-                        assert_eq!(out[(2 * i, 2 * j)], *p, "{name}");
+                    assert_native_edges(&out, 0..src.width(), 0..rule, &name);
+                    // Preserve the animated blossom and the underline.
+                    if n > 0 {
+                        for (i, j, p) in src.enumerate_pixels() {
+                            if j == rule || (2 * (x + i + 2) < heading_start && j < rule) {
+                                assert_eq!(out[(2 * i, 2 * j)], *p, "{name}");
+                            }
+                        }
                     }
+                    // Compare full-coverage strokes, ignoring the moving
+                    // blossom and the changing crop of the sprite.
+                    let heading: Vec<_> = out
+                        .enumerate_pixels()
+                        .filter(|(i, j, p)| {
+                            2 * x + *i >= heading_start && *j < 2 * rule && **p == WHITE
+                        })
+                        .map(|(i, j, _)| (x * 2 + i, y * 2 + j))
+                        .collect();
+                    if n == 0 {
+                        heading_start = heading.iter().map(|(i, _)| *i).min().unwrap();
+                    }
+                    assert!(
+                        first_heading.get_or_insert_with(|| heading.clone()) == &heading,
+                        "unstable heading {name} in {dir:?}"
+                    );
                     let label =
                         imageops::crop_imm(&out, 0, (rule + 1) * 2, out.width(), 36).to_image();
                     // Only compare solid glyphs. The pink halo around the
@@ -614,7 +671,7 @@ mod tests {
                             37
                         };
                         for (x, y, p) in src.enumerate_pixels() {
-                            if y >= 912 || y % 57 < rule || (y >= 57 && y % 57 == rule) {
+                            if y >= 912 || (y >= 57 && y % 57 == rule) {
                                 assert_eq!(*p, out[(2 * x, 2 * y)]);
                             }
                         }
@@ -649,6 +706,10 @@ mod tests {
                         for j in 0..3 {
                             let right = edges[j + 1];
                             let left = edges[j];
+                            for row in 0..16 {
+                                let top = row * 57;
+                                assert_native_edges(&out, left..right, top..top + rule, key);
+                            }
                             let width = 2 * (right - left);
                             let y = ((i - 2) * 3 + j) as i64 * 160 + 24;
                             let art =

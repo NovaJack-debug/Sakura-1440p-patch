@@ -6,6 +6,7 @@
 
 ## 1.30 界面、回跳和脚本兼容
 
+- **标题与图标**　开启英文艺术字时，[标题渲染](../engine/crates/rfvp/src/rendering/sakura_lettering.rs)根据每帧字形的位置和大小，用引擎自带的 MS PMincho 在 1440p 重绘英文，保留原图的光晕、樱花和下划线。字形分割失败时沿用原图中的英文。启用缺字回退时，标题下方的小字优先使用能覆盖整行的字体。[设置图标](../engine/crates/rfvp/src/rendering/sakura_symbols.rs)在上传图集时重绘，原脚本的按钮坐标和命中判定保持不变。
 - **界面**　[界面设置](../engine/crates/rfvp/src/rendering/sakura_interface.rs)写入各版本数据目录的 `interface.txt`。界面字体和字号可分别跟随正文。独立字号为 70%～150%，每次调整 5%。[存读档和鉴赏](../engine/crates/rfvp/src/rendering/sakura_menus.rs)按图集名称、尺寸和像素校验值识别，重画上传副本中的操作文字。未识别的替换图保留原样。存档内容、数字图块、曲名、缩略图、锁定项和 Esc 菜单不变。
 - **窗口**　[窗口适配](../engine/crates/rfvp/src/window_fit.rs)按显示器工作区、标题栏和边框计算窗口大小。F6 退出全屏或最大化，按 1280×720 的上限等比复位并居中。F11 保留原窗口位置和大小。黑边不接收点击或滚轮，跨到黑边松开鼠标会解除按下状态。
 - **脚本**　[指令定位](../engine/crates/rfvp/src/script/sakura_layout.rs)在普通脚本上解析对白、LOG、存档返回点、字体菜单和镜头调用。LOG 定位失败时仍可使用已核验的 F7 快照。对白捕获位置不明确时停用回跳。镜头或字体指令校验失败时报告 E208。仍会核对基础脚本版本和配套汉化资源。

@@ -356,6 +356,16 @@ impl FontFallbackSet {
         &self.primary
     }
 
+    // Menu captions can contain a mixture of Japanese and simplified Chinese
+    // glyphs. Keep one weight across the caption if a single face covers it.
+    #[cfg(windows)]
+    pub(crate) fn caption_face(&self, text: &str) -> Option<&Font> {
+        std::iter::once(&self.primary)
+            .chain(&self.preferred_cjk)
+            .chain(&self.fallbacks)
+            .find(|font| text.chars().all(|ch| ch.is_whitespace() || font.has_glyph(ch)))
+    }
+
     pub(crate) fn for_char(&self, ch: char) -> &Font {
         // The original engine selects one HFONT for the text style and asks GDI
         // to rasterize every glyph with that face. Therefore the selected primary
@@ -700,6 +710,9 @@ fn extract_family(bytes: &[u8], face_off: usize) -> Option<String> {
 }
 
 #[cfg(not(feature = "no_std"))]
+pub(crate) static PMINCHO_BYTES: &[u8] = include_bytes!("./fonts/MS-PMincho-2.ttf");
+
+#[cfg(not(feature = "no_std"))]
 pub struct FontEnumerator {
     // Default fallback font used when a requested font is missing.
     default_font: Font,
@@ -744,7 +757,7 @@ impl FontEnumerator {
         let msgothic_b = include_bytes!("./fonts/MSGOTHIC.TTF") as &[u8];
         let msmincho_b = include_bytes!("./fonts/MSMINCHO.TTF") as &[u8];
         let mspgothic_b = include_bytes!("./fonts/MS-PGothic.ttf") as &[u8];
-        let mspmincho_b = include_bytes!("./fonts/MS-PMincho-2.ttf") as &[u8];
+        let mspmincho_b = PMINCHO_BYTES;
 
         let msgothic = Font::from_static(msgothic_b).expect("MSGOTHIC.TTF must be valid");
         // Cloning a `Font` is a refcount bump, not a deep copy.

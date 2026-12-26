@@ -303,8 +303,8 @@ impl Tab {
             self.settings = Settings::parse(&data);
         }
     }
-    // Prepare the static sheet once, on first opening. The first sheet
-    // supplies the row markers and the third supplies the preview frame.
+    // Prepare the static sheet once, on first opening. Row markers are
+    // rendered at display resolution once the background is in the atlas.
     pub(super) fn prepare_page(
         &mut self,
         game: &GameData,
@@ -393,27 +393,6 @@ impl Tab {
                 let p = &mut base[((column(col) - 20) as u32, y)];
                 for c in 0..3 {
                     p[c] = ((p[c] as u16 + 2 * 255) / 3) as u8;
-                }
-            }
-        }
-        // Transfer just the white blossom from the first heading. Using
-        // the matching empty patch on sheet 3 preserves antialiased edges.
-        for y in ROWS {
-            let y = y as u32;
-            for col in 0..4 {
-                let x = column(col) as u32;
-                for j in 107..124 {
-                    for i in 76..94 {
-                        let background = donor[(i, j)][2] as u32;
-                        let opacity = (page[(i, j)][2] as u32).saturating_sub(background);
-                        if opacity == 0 {
-                            continue;
-                        }
-                        let p = &mut base[(x + i - 75, y + j - 115)];
-                        for k in 0..3 {
-                            p[k] += (opacity * (255 - p[k] as u32) / (255 - background)) as u8;
-                        }
-                    }
                 }
             }
         }
@@ -806,11 +785,17 @@ fn atlas(options: &Options, open: bool) -> Option<DynamicImage> {
         image::imageops::FilterType::Nearest,
     );
     image::imageops::replace(&mut img, &bg, 0, 0);
+    for y in ROWS {
+        for col in 0..4 {
+            symbols::blossom(&mut img, (column(col) + 10) as u32, y as u32);
+        }
+    }
     // The page quad begins at y=50. Reuse the unused top rows for the
     // original tab sprites, so their labels preview changes before close.
     let strip = image::imageops::crop_imm(parts, 0, 0, 1230, 40);
     let header = image::imageops::resize(&*strip, 2460, 80, image::imageops::FilterType::Nearest);
     image::imageops::replace(&mut img, &header, 0, 0);
+    symbols::paint_header(&mut img, true);
     for label in &options.tab.header {
         label.paint(faces, &mut img, controls.style);
     }
