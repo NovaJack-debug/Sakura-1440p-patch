@@ -10,7 +10,7 @@
 
 构建时选择 `--edition STEAM`，保留入口名 `Sakura1440-Steam.exe`。以中文引擎为基线。基础版匹配 4,091,289 字节的 Sakura.hcb（CRC32 8f60fb3b）和 334,336 字节的 Sakura.dll（CRC32 28279a4b）。仅读取 DLL 的字符表数据，在 Shift JIS 解码后逐字符转换 1,206 组映射。使用游戏随附的 Noto Sans CJK SC，存档为独立的 Steam-CN 目录。
 
-基础版脚本末端为 0x3e6577。1.30 通过[指令特征](../engine/crates/rfvp/src/script/sakura_layout.rs)分别定位镜头调用、三处字体菜单指令、正文回跳与 LOG 入口，快照保存官中原生地址。官中没有 graph_vish 包，跳过其检查。该入口不加载萌译字典、图片或 ASS 辅助程序。
+基础版脚本末端为 0x3e6577。1.31 通过[指令特征](../engine/crates/rfvp/src/script/sakura_layout.rs)分别定位镜头调用、三处字体菜单指令、正文回跳与 LOG 入口，快照保存官中原生地址。官中没有 graph_vish 包，跳过其检查。该入口不加载萌译字典、图片或 ASS 辅助程序。
 
 测试时将 SAKURA_STEAM_TEST 指向独立官中副本，在构建目录运行 cargo test -p rfvp --bin rfvp steam_script_and_camera。游戏更新后需重新核对脚本、映射表和所有入口。
 

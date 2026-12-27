@@ -17,9 +17,14 @@ mod fixed;
 mod help;
 #[path = "sakura_option_labels.rs"]
 mod labels;
+#[path = "sakura_menu_cache.rs"]
+mod menu_cache;
 #[path = "sakura_menus.rs"]
 mod menus;
 use labels::Language;
+pub(super) use menu_cache::MenuCache;
+#[path = "sakura_function.rs"]
+mod function;
 #[path = "sakura_interface.rs"]
 mod interface;
 #[path = "sakura_symbols.rs"]
@@ -49,6 +54,7 @@ pub(super) struct Options {
     fixed: Option<FontFallbackSet>,
     fixed_name: String,
     title: Option<RgbaImage>,
+    gallery: Option<std::sync::Arc<fixed::Gallery>>,
     applied: Settings,
     pub(super) tab: Tab,
 }
@@ -75,6 +81,7 @@ impl Options {
             self.background = bg.filter(|_| self.lang.is_some());
             if self.lang.is_some() {
                 self.title = load_picture(game, "graph/title_continue");
+                self.gallery = fixed::Gallery::load(game).map(std::sync::Arc::new);
             }
             let fixed_id = if self.lang == Some(Language::Japanese) {
                 None
@@ -132,6 +139,17 @@ impl Options {
     }
 
     pub(super) fn render(&self, path: &str, src: &DynamicImage) -> Option<DynamicImage> {
+        if path
+            .rsplit(['/', '\\'])
+            .next()?
+            .eq_ignore_ascii_case("a_top_s1")
+        {
+            return self
+                .gallery
+                .as_ref()?
+                .render(src.as_rgba8()?)
+                .map(DynamicImage::ImageRgba8);
+        }
         if let Some(image) = src.as_rgba8().and_then(|src| fixed::artwork(path, src)) {
             return Some(DynamicImage::ImageRgba8(image));
         }
@@ -198,12 +216,7 @@ impl Options {
         };
         // A 2x atlas keeps the script's normalized UVs. Isolate adjacent
         // controls when expanding the original art, then rasterize at 2x.
-        let mut out = image::imageops::resize(
-            &base,
-            base.width() * 2,
-            base.height() * 2,
-            image::imageops::FilterType::Nearest,
-        );
+        let mut out = fixed::double(&base);
         if let Some(unknown) = portrait {
             fixed::portraits(src, &mut out, unknown);
         }
@@ -672,6 +685,11 @@ fn buttons(img: &mut RgbaImage, lang: Language, items: &mut Vec<Label>) {
     );
     // The inactive picker's other states are separated by a name field.
     let inactive = img[(286, 540)];
+    // The idle picker has its own lighter blossom. Use the clean donor's
+    // coverage and the picker's palette to recover areas below old glyphs.
+    let petal = img[(330, 539)];
+    let floor = flower[(4, 10)][0] as f32;
+    let range = (flower[(22, 10)][0] as f32 - floor).max(1.);
     for (x, fill, ink) in [
         (285, inactive, WHITE),
         (670, PEACH, DARK),
@@ -681,7 +699,18 @@ fn buttons(img: &mut RgbaImage, lang: Language, items: &mut Vec<Label>) {
         // and their antialias fringe. Leave the adjacent name field alone.
         for y in 534..564 {
             for i in x..x + 100 {
-                img[(i, y)] = fill;
+                let dx = i - x;
+                img[(i, y)] = if x == 285 && (27..100).contains(&dx) {
+                    let sample = flower[(dx - 27, (y - 534).saturating_sub(2).min(27))];
+                    let t = ((sample[0] as f32 - floor) / range).clamp(0., 1.);
+                    let mut pixel = fill;
+                    for k in 0..3 {
+                        pixel[k] = (fill[k] as f32 * (1. - t) + petal[k] as f32 * t).round() as u8;
+                    }
+                    pixel
+                } else {
+                    fill
+                };
             }
         }
         items.push(
@@ -885,12 +914,19 @@ mod tests {
         let mut img = RgbaImage::from_pixel(1230, 744, WHITE);
         let paper = Rgba([41, 24, 16, 77]);
         img[(286, 540)] = paper;
+        img[(110, 159)] = paper;
+        img[(128, 159)] = WHITE;
+        img[(330, 539)] = Rgba([255, 255, 255, 77]);
         buttons(&mut img, Language::Meng, &mut Vec::new());
         for y in 534..564 {
-            assert!((285..385).all(|x| img[(x, y)] == paper));
+            assert!((285..385).all(|x| img[(x, y)][3] == paper[3]));
+            assert_eq!(img[(286, y)], paper);
+            assert_eq!(img[(670, y)], PEACH);
+            assert_eq!(img[(770, y)], WHITE);
             assert_eq!(img[(284, y)], WHITE);
             assert_eq!(img[(385, y)], WHITE);
         }
+        assert_eq!(img[(334, 546)], Rgba([255, 255, 255, 77]));
     }
 
     #[test]
@@ -928,6 +964,8 @@ mod tests {
         files.extend(
             [
                 "fc_qsave_1.art",
+                "prompt2.art",
+                "fc_wincls_1.art",
                 "fc_qsave_help.art",
                 "fc_lock_1.art",
                 "menu_bg.art",
@@ -936,6 +974,7 @@ mod tests {
                 "title_continue.art",
                 "a_top_p1.art",
                 "a_top_p2.art",
+                "a_top_s1.art",
                 "slf_load_bg.art",
                 "slf_save_bg.art",
                 "slf_prt_sheet.art",
@@ -950,6 +989,11 @@ mod tests {
                 "a_cg_cp1.art",
                 "a_snd_cp1.art",
                 "a_sndt_002.art",
+                "bl_megaphon.art",
+                "bl_megaphon2.art",
+                "bl_mask.art",
+                "bl_char.art",
+                "bl_sam.art",
                 "opt_o_pts1.nvsg",
             ]
             .into_iter()
@@ -963,6 +1007,12 @@ mod tests {
             game.motion_manager
                 .load_graph(slot as u16, &path, bytes)
                 .unwrap();
+        }
+        for name in ["title_bg1_a", "title_logo1"] {
+            game.vfs.add_loose_file(
+                &format!("graph/{name}"),
+                std::fs::read(root.join(format!("{name}.art"))).unwrap(),
+            );
         }
         let dims = (1280, 720);
         let res = super::super::offscreen_resources((2560, 1440));
@@ -994,7 +1044,11 @@ mod tests {
             if run == 0 {
                 // Fixed artwork remains resident across a font change.
                 for (slot, file) in files.iter().enumerate() {
-                    let fixed = file.starts_with("a_sndt_")
+                    let fixed = file == &"a_top_s1.art"
+                        || file.starts_with("bl_")
+                        || file == &"prompt2.art"
+                        || file == &"fc_wincls_1.art"
+                        || file.starts_with("a_sndt_")
                         || file.starts_with("a_snd_cp")
                         || file.starts_with("a_cg_cp");
                     assert_eq!(

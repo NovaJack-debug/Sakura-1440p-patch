@@ -3,7 +3,34 @@
 use super::*;
 use image::{imageops, Pixel};
 
+#[path = "sakura_log.rs"]
+mod backlog;
+
 type Cell = (u32, u32, u32, u32);
+
+// Integer 2x nearest expansion needs neither floating-point filtering nor
+// an intermediate image. In particular, preserve RGB under transparent pixels.
+pub(super) fn double(src: &RgbaImage) -> RgbaImage {
+    let (w, h) = src.dimensions();
+    let mut out = RgbaImage::new(2 * w, 2 * h);
+    if w == 0 {
+        return out;
+    }
+    let stride = w as usize * 4;
+    for (source, pair) in src
+        .as_raw()
+        .chunks_exact(stride)
+        .zip(out.as_mut().chunks_exact_mut(4 * stride))
+    {
+        let (top, bottom) = pair.split_at_mut(2 * stride);
+        for (p, two) in source.chunks_exact(4).zip(top.chunks_exact_mut(8)) {
+            two[..4].copy_from_slice(p);
+            two[4..].copy_from_slice(p);
+        }
+        bottom.copy_from_slice(top);
+    }
+    out
+}
 
 // Half-pixel centered cubic interpolation. Work in premultiplied RGBA so
 // transparent texels cannot introduce white or black fringes. The steeper
@@ -722,9 +749,62 @@ fn wordmark(src: &RgbaImage) -> RgbaImage {
     out
 }
 
+// ALBUM bakes the logo into a separate 720p background. Keep compressed
+// donors only and decode them when that particular sheet is uploaded.
+pub(super) struct Gallery {
+    sky: Vec<u8>,
+    logo: Vec<u8>,
+}
+
+impl Gallery {
+    pub(super) fn load(game: &GameData) -> Option<Self> {
+        Some(Self {
+            sky: game.vfs.read_file("graph/title_bg1_A").ok()?,
+            logo: game.vfs.read_file("graph/title_logo1").ok()?,
+        })
+    }
+
+    pub(super) fn render(&self, src: &RgbaImage) -> Option<RgbaImage> {
+        if src.dimensions() != (1280, 720) {
+            return None;
+        }
+        let (expected, x, y) = match checksum(src) {
+            0x00371c74 => (0xdca6a3fd, 134, 108),
+            0xc2c293b7 => (0xd8012ba7, 134, 108),
+            0x97b1cd1d => (0x81054782, 53, 161),
+            _ => return None,
+        };
+        let mut logo = NvsgTexture::new("title_logo1");
+        logo.read_texture(&self.logo, |_| true).ok()?;
+        let logo = logo.get_texture(0).ok()?.into_rgba8();
+        let mut sky = NvsgTexture::new("title_bg1_A");
+        sky.read_texture(&self.sky, |_| true).ok()?;
+        let sky = sky.get_texture(0).ok()?.into_rgba8();
+        if sky.dimensions() != (1280, 720)
+            || checksum(&sky) != 0x0ad4a85d
+            || checksum(&logo) != expected
+        {
+            return None;
+        }
+        let mut clean = src.clone();
+        let patch = imageops::crop_imm(&sky, x, y, logo.width(), logo.height());
+        imageops::replace(&mut clean, &*patch, x as i64, y as i64);
+        let mut out = RgbaImage::new(2560, 1440);
+        picture(&clean, &mut out, (0, 0, 1280, 720));
+        imageops::overlay(&mut out, &wordmark(&logo), 2 * x as i64, 2 * y as i64);
+        Some(out)
+    }
+}
+
 // Only replace known atlases, never a mod with the same name.
 pub(super) fn artwork(path: &str, src: &RgbaImage) -> Option<RgbaImage> {
     let name = path.rsplit(['/', '\\']).next()?;
+    if name.get(..3)?.eq_ignore_ascii_case("bl_") {
+        return backlog::render(&name.to_ascii_lowercase(), src);
+    }
+    if matches!(src.dimensions(), (26, 25) | (30, 30) | (15, 15)) {
+        return super::function::indicator(name, src);
+    }
     if name.eq_ignore_ascii_case("title_logo1") {
         return match (src.dimensions(), checksum(src)) {
             ((673, 458), 0xdca6a3fd | 0xd8012ba7) | ((870, 321), 0x81054782) => Some(wordmark(src)),
@@ -951,6 +1031,59 @@ fn playlist(src: &RgbaImage, offset: usize) -> RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires local ALBUM and title sheets"]
+    fn gallery_reuses_title_logo_without_a_font() {
+        use std::{fs, path::PathBuf};
+        let root = PathBuf::from(std::env::var_os("SAKURA_OPTION_FIXTURES").unwrap());
+        let sky = fs::read(root.join("0/title_bg1_a.art")).unwrap();
+        for i in [0, 1, 2, 4] {
+            let dir = root.join(i.to_string());
+            let mut game = GameData::default();
+            game.vfs.add_loose_file("graph/title_bg1_A", sky.clone());
+            for name in ["title_logo1", "a_top_s1"] {
+                game.vfs.add_loose_file(
+                    &format!("graph/{name}"),
+                    fs::read(dir.join(format!("{name}.art"))).unwrap(),
+                );
+            }
+            let mut opts = Options::default();
+            opts.gallery = Gallery::load(&game).map(std::sync::Arc::new);
+            let bg = load_picture(&game, "graph/a_top_s1").unwrap();
+            let mut source = DynamicImage::ImageRgba8(bg);
+            let img = opts.render("patch/A_TOP_S1", &source).unwrap().into_rgba8();
+            assert_eq!(img.dimensions(), (2560, 1440));
+            let logo = artwork(
+                "title_logo1",
+                &load_picture(&game, "graph/title_logo1").unwrap(),
+            )
+            .unwrap();
+            let (x, y) = if i == 4 { (106, 322) } else { (268, 216) };
+            for (u, v, pixel) in logo
+                .enumerate_pixels()
+                .filter(|(_, _, p)| p[3] == 255)
+                .step_by(97)
+            {
+                assert_eq!(img[(x + u, y + v)], *pixel);
+            }
+            if let Some(dir) = std::env::var_os("SAKURA_OPTION_PREVIEW") {
+                img.save(PathBuf::from(dir).join(format!("gallery-{i}.png")))
+                    .unwrap();
+            }
+            source.as_mut_rgba8().unwrap()[(0, 0)][0] ^= 1;
+            assert!(opts.render("graph/a_top_s1", &source).is_none());
+        }
+    }
+    #[test]
+    fn exact_atlas_expansion() {
+        let src = RgbaImage::from_fn(17, 19, |x, y| Rgba([x as u8, y as u8, 130, (x * y) as u8]));
+        let out = double(&src);
+        for (x, y, p) in out.enumerate_pixels() {
+            assert_eq!(p, &src[(x / 2, y / 2)]);
+        }
+    }
+
     #[test]
     fn both_checkmarks_keep_their_cell_and_transparency() {
         let mut img = RgbaImage::from_pixel(824, 1296, PEACH);

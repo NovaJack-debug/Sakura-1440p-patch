@@ -167,35 +167,38 @@ fn table_value(globals: &crate::script::global::Global, table: u16, key: u32) ->
     }
 }
 
-fn hit(game: &GameData, prim: i32) -> bool {
-    let input = &game.inputs_manager;
-    game.motion_manager.prim_hit(
-        prim,
-        true,
-        input.get_cursor_in(),
-        input.get_cursor_x(),
-        input.get_cursor_y(),
-    )
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LogTarget {
+    Text(u32),
+    Replay(u32),
 }
 
-// The slot table maps the five visible rows to scrolling display slots. The megaphone
-// and character sprites follow the slot, while the sheet follows the row.
-fn voice_row(game: &GameData, log: &Log) -> Option<u32> {
+// Script rows run from the bottom up, and the slots rotate on scroll.
+// Match the actual row Y before looking up a slot. All bounds here are
+// original bl_char, bl_megaphon and bl_sheet coordinates, before HD scaling.
+fn log_target(game: &GameData, log: &Log) -> Option<LogTarget> {
+    let input = &game.inputs_manager;
+    if !input.get_cursor_in() {
+        return None;
+    }
+    let (top, height, replay) = match input.get_cursor_x() {
+        60..200 => (15, 130, true),
+        207..248 => (60, 40, true),
+        256..1211 => (15, 130, false),
+        _ => return None,
+    };
+    let y = input.get_cursor_y().checked_sub(top)?;
     let globals = GLOBAL.lock().unwrap();
-    (0..5).find(|&row| {
-        table_value(&globals, log.slots, row)
-            .filter(|slot| (0..=5).contains(slot))
-            .is_some_and(|slot| {
-                [2510 + slot, 2551 + slot].into_iter().any(|id| {
-                    let visible = game
-                        .motion_manager
-                        .prim_manager
-                        .get_prim(id as i16)
-                        .get_draw_flag();
-                    visible && hit(game, id)
-                })
-            })
-    })
+    let row = (0..5).find(|&i| {
+        table_value(&globals, log.offsets, i)
+            .and_then(|offset| y.checked_sub(offset))
+            .is_some_and(|dy| (0..height).contains(&dy))
+    })?;
+    if !replay {
+        return Some(LogTarget::Text(row));
+    }
+    let slot = u32::try_from(table_value(&globals, log.slots, row)?).ok()?;
+    (slot < 5 && table_value(&globals, log.voices, slot)? != 0).then_some(LogTarget::Replay(row))
 }
 
 fn dialogue_age(row: u32, log: &Log) -> Option<usize> {
@@ -364,37 +367,63 @@ impl History {
                 let Some(log) = &sites.log else {
                     return Ok(false);
                 };
-                if !(log.hits[0]..=log.click).contains(&pc)
-                    || game.inputs_manager.get_input_down() & 16 == 0
-                {
+                if !(log.hits[0]..=log.click).contains(&pc) {
                     return Ok(false);
                 }
                 if let Some(i) = log.hits.iter().position(|&at| at == pc) {
-                    if let Some(row) = voice_row(game, log) {
-                        tm.contexts[tid as usize].set_sakura_row_hit(i == row as usize);
+                    let hit = matches!(log_target(game, log),
+                        Some(LogTarget::Text(row) | LogTarget::Replay(row)) if row as usize == i);
+                    tm.contexts[tid as usize].set_sakura_row_hit(hit);
+                } else if pc == log.sheet || pc == log.speaker {
+                    // Native keyboard navigation can select a different row from
+                    // the pointer. Only split the highlights on a matching hover.
+                    let target = log_target(game, log);
+                    let selected = GLOBAL
+                        .lock()
+                        .unwrap()
+                        .get(log.selected)
+                        .and_then(Variant::as_int);
+                    let ctx = &mut tm.contexts[tid as usize];
+                    match target {
+                        Some(LogTarget::Replay(row))
+                            if pc == log.sheet && selected == Some(row as i32 + 1) =>
+                        {
+                            ctx.skip_sakura_log_block(log.speaker);
+                        }
+                        Some(LogTarget::Text(row))
+                            if pc == log.speaker && selected == Some(row as i32 + 1) =>
+                        {
+                            ctx.skip_sakura_log_block(log.input);
+                        }
+                        _ => {}
                     }
-                } else if pc == log.click {
-                    if let Some(row) = voice_row(game, log) {
+                } else if pc == log.click && game.inputs_manager.get_input_down() & 16 != 0 {
+                    let target = log_target(game, log);
+                    if let Some(LogTarget::Replay(row)) = target {
                         GLOBAL
                             .lock()
                             .unwrap()
                             .set(log.selected, Variant::Int(row as i32 + 1));
                         return Ok(false);
                     }
+                    // A missing voice or stale highlight must never consume a snapshot.
                     let selected = GLOBAL
                         .lock()
                         .unwrap()
                         .get(log.selected)
                         .and_then(Variant::as_int);
-                    let age = selected
-                        .filter(|row| (1..=5).contains(row))
-                        .and_then(|row| dialogue_age((row - 1) as u32, log));
+                    let age = match target {
+                        Some(LogTarget::Text(row)) if selected == Some(row as i32 + 1) => {
+                            dialogue_age(row, log)
+                        }
+                        _ => None,
+                    };
                     if let Some(age) = age {
                         if self.restore(age + 1, game, tm, sites)? {
                             return Ok(true);
                         }
                     }
-                    tm.contexts[tid as usize].skip_sakura_log_voice(log.join);
+                    tm.contexts[tid as usize].skip_sakura_log_block(log.join);
                 }
                 return Ok(false);
             }
@@ -493,13 +522,153 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires local Sakura scripts"]
+    fn log_speaker_dispatches_the_scrolled_voice_to_the_native_player() {
+        use crate::script::parser::{sakura, Nls, Parser};
+        use crate::subsystem::resources::input_manager::KeyCode;
+        let roots = std::env::var_os("SAKURA_SCRIPT_ROOTS").unwrap();
+        for root in std::env::split_paths(&roots) {
+            let bytes = std::fs::read(root.join("Sakura.hcb")).unwrap();
+            let sites = sakura::resolve(&bytes).unwrap().rewind.unwrap();
+            let log = sites.log.as_ref().unwrap();
+            // Execute the original five Y assignments instead of constructing
+            // a test table based on the pointer code's assumptions.
+            let init = bytes
+                .windows(7)
+                .position(|b| b[..5] == [12, 4, 12, 0, 23] && sakura::word(b, 5) == log.offsets)
+                .unwrap();
+            let mut parser = Parser::from_bytes(bytes, Nls::ShiftJIS).unwrap();
+            let mut game = GameData::default();
+            let mut tm = ThreadManager::new();
+            let mut history = History::default();
+            tm.thread_start(0, init as u32);
+            for _ in 0..15 {
+                tm.context_dispatch_opcode(0, &mut game, &mut parser)
+                    .unwrap();
+            }
+            assert_eq!(tm.contexts[0].get_pc(), init + 39);
+            game.inputs_manager.set_mouse_in(true);
+            game.inputs_manager.notify_mouse_down(KeyCode::MouseLeft);
+            game.inputs_manager.begin_frame();
+            let name_table = parser.read_u16(log.click + 26).unwrap();
+            let play = parser.read_u32(log.click + 29).unwrap() as usize;
+            for offset in 0..5 {
+                for (id, values) in [
+                    (log.ages, (0..5).map(Variant::Int).collect::<Vec<_>>()),
+                    (
+                        log.slots,
+                        (0..5)
+                            .map(|i| Variant::Int((offset + i) % 5))
+                            .collect::<Vec<_>>(),
+                    ),
+                    (
+                        log.voices,
+                        (0..5).map(|i| Variant::Int(600330 + i)).collect(),
+                    ),
+                    (
+                        name_table,
+                        (0..5)
+                            .map(|i| Variant::String(format!("speaker{i}")))
+                            .collect(),
+                    ),
+                ] {
+                    let mut table = Table::new();
+                    for (key, value) in values.into_iter().enumerate() {
+                        table.insert(key as u32, value);
+                    }
+                    GLOBAL.lock().unwrap().set(id, Variant::Table(table));
+                }
+                for row in 0..5 {
+                    for x in [227, 300] {
+                        game.inputs_manager.notify_mouse_move(x, 80 + 140 * row);
+                        GLOBAL.lock().unwrap().set(log.selected, Variant::Int(0));
+                        tm.thread_start(0, log.hits[0] as u32);
+                        let end = parser.read_u32(log.hits[0] + 29).unwrap() as usize;
+                        for _ in 0..100 {
+                            if tm.contexts[0].get_pc() == end {
+                                break;
+                            }
+                            history
+                                .before_opcode(0, &mut game, &mut tm, &sites)
+                                .unwrap();
+                            tm.context_dispatch_opcode(0, &mut game, &mut parser)
+                                .unwrap();
+                        }
+                        assert_eq!(tm.contexts[0].get_pc(), end);
+                        assert_eq!(
+                            GLOBAL
+                                .lock()
+                                .unwrap()
+                                .get(log.selected)
+                                .and_then(Variant::as_int),
+                            Some(5 - row)
+                        );
+                        tm.thread_start(0, log.sheet as u32);
+                        let mut painted = Vec::new();
+                        for _ in 0..200 {
+                            if tm.contexts[0].get_pc() == log.input {
+                                break;
+                            }
+                            history
+                                .before_opcode(0, &mut game, &mut tm, &sites)
+                                .unwrap();
+                            let pc = tm.contexts[0].get_pc();
+                            if pc == log.input {
+                                break;
+                            }
+                            if pc == log.sheet || pc == log.speaker {
+                                painted.push(pc);
+                            }
+                            tm.context_dispatch_opcode(0, &mut game, &mut parser)
+                                .unwrap();
+                        }
+                        assert_eq!(tm.contexts[0].get_pc(), log.input);
+                        assert_eq!(painted, [if x == 227 { log.speaker } else { log.sheet }]);
+                    }
+                    tm.thread_start(0, log.click as u32);
+                    // The native handler uses local zero as temporary voice storage.
+                    let mut frame = tm.contexts[0].capture_snapshot_v1();
+                    frame.cur_stack_pos = 1;
+                    tm.contexts[0].apply_snapshot_v1(&frame);
+                    game.inputs_manager.notify_mouse_move(227, 80 + 140 * row);
+                    GLOBAL
+                        .lock()
+                        .unwrap()
+                        .set(log.selected, Variant::Int(row + 1));
+                    assert!(!history
+                        .before_opcode(0, &mut game, &mut tm, &sites)
+                        .unwrap());
+                    // Execute the real argument-loading code. Stop before audio I/O.
+                    for _ in 0..16 {
+                        let pc = tm.contexts[0].get_pc();
+                        if pc == play {
+                            break;
+                        }
+                        assert!((log.click..log.join).contains(&pc));
+                        tm.context_dispatch_opcode(0, &mut game, &mut parser)
+                            .unwrap();
+                    }
+                    let frame = tm.contexts[0].capture_snapshot_v1();
+                    assert_eq!(frame.cursor, play);
+                    let slot = (offset + 4 - row) % 5;
+                    assert_eq!(
+                        frame.stack[frame.cur_stack_base - 3].as_int(),
+                        Some(600330 + slot)
+                    );
+                    assert!(
+                        matches!(&frame.stack[frame.cur_stack_base-2],Variant::String(s) if *s == format!("speaker{slot}"))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn log_click_restores_the_selected_occurrence_and_truncates_the_future() {
         let mut tm = ThreadManager::new();
         let mut game = GameData::default();
         let mut history = History::default();
-        use crate::subsystem::resources::{
-            input_manager::KeyCode, motion_manager::V3dMotionType, prim::PrimType,
-        };
+        use crate::subsystem::resources::{input_manager::KeyCode, motion_manager::V3dMotionType};
         let mut camera = game.motion_manager.camera_snapshot();
         camera.set_v3d(120, -80, 900);
         camera
@@ -528,36 +697,69 @@ mod tests {
         {
             let mut globals = GLOBAL.lock().unwrap();
             globals.set(1316, Variant::Int(1));
-            for (id, key, value) in [(1327, 0, 3), (1324, 3, 1)] {
-                let mut table = Table::new();
-                table.insert(key, Variant::Int(value));
-                globals.set(id, Variant::Table(table));
+            let mut slots = Table::new();
+            let mut ages = Table::new();
+            let mut voices = Table::new();
+            let mut offsets = Table::new();
+            for (row, slot) in [3, 4, 0, 1, 2].into_iter().enumerate() {
+                offsets.insert(row as u32, Variant::Int(560 - row as i32 * 140));
+                slots.insert(row as u32, Variant::Int(slot));
+                ages.insert(slot as u32, Variant::Int(1));
+                voices.insert(slot as u32, Variant::Int(900 + slot));
             }
+            globals.set(1327, Variant::Table(slots));
+            globals.set(1322, Variant::Table(offsets));
+            globals.set(1324, Variant::Table(ages));
+            globals.set(1325, Variant::Table(voices));
         }
-        let prims = &game.motion_manager.prim_manager;
-        prims.get_prim(0).set_draw_flag(true);
-        for (id, x, width) in [(2516, 50, 1050), (2513, 750, 70), (2554, 90, 70)] {
-            let mut p = prims.get_prim(id);
-            p.set_type(PrimType::PrimTypeTile);
-            p.set_draw_flag(true);
-            p.set_alpha(255);
-            p.set_parent(0);
-            p.set_x(x);
-            p.set_y(180);
-            p.set_w(width);
-            p.set_h(60);
-        }
-        tm.thread_start(0, 0x8b231);
+        let log = REFERENCE.log.as_ref().unwrap();
         game.inputs_manager.set_mouse_in(true);
+        // No sprite is resident. Hover must still supply the row hit to the VM.
+        game.inputs_manager.notify_mouse_move(227, 500);
+        for (i, &pc) in log.hits.iter().enumerate() {
+            tm.thread_start(0, pc as u32);
+            history
+                .before_opcode(0, &mut game, &mut tm, &REFERENCE)
+                .unwrap();
+            assert_eq!(
+                matches!(
+                    tm.contexts[0].capture_snapshot_v1().return_value,
+                    Variant::True
+                ),
+                i == 1
+            );
+        }
         game.inputs_manager.notify_mouse_down(KeyCode::MouseLeft);
         game.inputs_manager.begin_frame();
-        for x in [100, 800] {
-            game.inputs_manager.notify_mouse_move(x, 200);
+        for (x, row) in [100, 207, 227, 247]
+            .into_iter()
+            .flat_map(|x| (0..5).map(move |row| (x, row)))
+        {
+            tm.thread_start(0, log.click as u32);
+            game.inputs_manager.notify_mouse_move(x, 80 + 140 * row);
             assert!(!history
                 .before_opcode(0, &mut game, &mut tm, &REFERENCE)
                 .unwrap());
-            assert_eq!(tm.contexts[0].get_pc(), 0x8b231);
+            assert_eq!(tm.contexts[0].get_pc(), log.click);
+            assert_eq!(
+                GLOBAL
+                    .lock()
+                    .unwrap()
+                    .get(log.selected)
+                    .and_then(Variant::as_int),
+                Some(5 - row)
+            );
         }
+        GLOBAL.lock().unwrap().set(log.voices, Variant::Nil);
+        for (x, y) in [(227, 80), (100, 80), (248, 80), (255, 80), (1225, 80)] {
+            tm.thread_start(0, log.click as u32);
+            game.inputs_manager.notify_mouse_move(x, y);
+            assert!(!history
+                .before_opcode(0, &mut game, &mut tm, &REFERENCE)
+                .unwrap());
+            assert_eq!(tm.contexts[0].get_pc(), log.join);
+        }
+        tm.thread_start(0, log.click as u32);
         GLOBAL.lock().unwrap().set(1316, Variant::Nil);
         game.inputs_manager.notify_mouse_move(300, 250);
         assert!(!history
@@ -565,8 +767,8 @@ mod tests {
             .unwrap());
         assert_eq!(tm.contexts[0].get_pc(), 0x8b252);
         tm.thread_start(0, 0x8b231);
-        GLOBAL.lock().unwrap().set(1316, Variant::Int(1));
-        game.inputs_manager.notify_mouse_move(300, 200);
+        GLOBAL.lock().unwrap().set(1316, Variant::Int(5));
+        game.inputs_manager.notify_mouse_move(300, 80);
         assert_ne!(game.motion_manager.camera_snapshot().debug_dump(), expected);
         assert!(history
             .before_opcode(0, &mut game, &mut tm, &REFERENCE)

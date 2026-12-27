@@ -325,6 +325,7 @@ impl LoadedFont {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct FontFallbackSet {
     primary: Font,
     preferred_cjk: Vec<Font>,

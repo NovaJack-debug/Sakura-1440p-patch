@@ -76,19 +76,20 @@ impl Sprite {
         let expand =
             |img: &RgbaImage| imageops::resize(img, w * 2, h * 2, imageops::FilterType::Nearest);
         match *self {
-            // Keep the original English icon artwork in Japanese mode.
-            Self::Button(text, active) if !jp && (w, h) == (40, 35) => {
-                let mut base = src.clone();
-                // The icons extend through row 24. The Q descender reaches
-                // the bottom edge, where the corner alpha is different.
-                for y in 25..35 {
-                    let bg = src[(3, y)];
-                    for x in 4..36 {
-                        base[(x, y)] = bg;
+            Self::Button(text, active) if (w, h) == (40, 35) => {
+                out = expand(src);
+                let ink = if active { DARK } else { WHITE };
+                function::button(src, &mut out, ink)?;
+                if jp {
+                    // The English captions are part of the original JP sprites.
+                    return Some(out);
+                }
+                // Clear only the caption, preserving both rounded corners.
+                for y in 50..70 {
+                    for x in 8..72 {
+                        out[(x, y)] = src[(3, y / 2)];
                     }
                 }
-                out = expand(&base);
-                let ink = if active { DARK } else { WHITE };
                 Label::new(text, 2, 30, 36, 8, ink, true)
                     .within_height(9)
                     .draw(fonts, &mut out, style, text, 4.);
@@ -374,7 +375,7 @@ mod tests {
                     let graph = format!("graph/{key}");
                     assert!(affected(&graph));
                     let result = opts.render(&graph, &img);
-                    let native = jp && matches!(sprite, Sprite::Button(..) | Sprite::Lock(..));
+                    let native = jp && matches!(sprite, Sprite::Lock(..));
                     let out = if native {
                         assert!(result.is_none());
                         imageops::resize(
@@ -388,14 +389,28 @@ mod tests {
                         assert_eq!(out.dimensions(), (src.width() * 2, src.height() * 2));
                         if run == 0 {
                             samples.insert(key.to_owned(), checksum(&out));
+                        } else if jp && matches!(sprite, Sprite::Button(..)) {
+                            assert_eq!(samples[key], checksum(&out), "{path:?}");
                         } else if run == 1 {
                             assert_ne!(samples[key], checksum(&out), "{path:?}");
                         }
                         match sprite {
                             Sprite::Button(..) => {
-                                for y in 0..25 {
-                                    for x in 0..40 {
-                                        assert_eq!(out[(x * 2, y * 2)], src[(x, y)]);
+                                let icon = imageops::crop_imm(&out, 0, 0, 80, 50).to_image();
+                                let id = format!("{key}-icon");
+                                if run == 0 {
+                                    samples.insert(id, checksum(&icon));
+                                } else {
+                                    assert_eq!(samples[&id], checksum(&icon), "{path:?}");
+                                }
+                                assert!(icon.rows().any(|row| row
+                                    .enumerate()
+                                    .any(|(x, p)| x > 12 && x < 68 && p[3] > 200)));
+                                if jp {
+                                    for y in 25..35 {
+                                        for x in 0..40 {
+                                            assert_eq!(out[(x * 2, y * 2)], src[(x, y)]);
+                                        }
                                     }
                                 }
                             }

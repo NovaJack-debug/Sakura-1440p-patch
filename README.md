@@ -4,7 +4,14 @@
 
 为《樱花萌放。》（さくら、もゆ。）提供 Windows 64 位的 2560 × 1440 内部渲染。补丁以 RFVP 为基础，支持 Steam 官中基础版和官方补丁版、日文原版、萌译汉化 v0.1.8+HS 和萌译汉化 v0.2.0_0222_fix1。
 
-## 1.30 更新
+## 1.31 更新
+
+- **LOG 重播和回跳分开操作**。鼠标移到喇叭时只高亮对应的语音按钮，移到正文时只高亮文本框。点击喇叭或头像重播该行语音，点击正文回到该句。修复滚动后语音与台词错行的问题。
+- 重绘 LOG 的喇叭、滚动条、翻页和关闭按钮，以及对话框右侧功能图标和等待动画。图标上的英文保留固定样式。
+- 鉴赏主菜单使用高清题字。提前加载常用贴图，减少进入鉴赏、角色单独设置和右键返回时的卡顿，修复返回动画偶尔跳过的问题。
+- 恢复字体选择按钮的樱花底纹，以及存读档页的编辑栏、页码、自动存档和「界面设置」页 LOAD、EXIT 的悬停反馈。
+
+## 1.30 主要功能
 
 - 在 **OPTION → 界面设置**（日文版「表示設定」）中预览字体和字号。默认跟随正文字体，界面字号独立为 100%。可单独调整到 70%～150%，也可让字号跟随正文。
 - 设置、标题菜单、确认框、对话框右侧功能区、存读档和鉴赏页的文字支持字体切换。可以开启按钮宽度自适应和缺字回退，也可选择保留标题菜单的英文艺术字。
@@ -34,14 +41,14 @@
 
 ## 下载和使用
 
-Steam 官中、日文版和萌译汉化版见 [1.30 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.30)。三版全解锁存档见 [1.11 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.11)。
+Steam 官中、日文版和萌译汉化版见 [1.31 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.31)。三版全解锁存档见 [1.11 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.11)。
 
 | 下载包 | 游戏版本 | 本地模式存档目录 |
 | --- | --- | --- |
-| `Sakura1440-Steam-1.30.zip` | Steam 官中 v1.0.2 / v1.18.2 | `Steam-CN/save` 或 `Steam-CN-118/save` |
-| `Sakura1440-JP-1.30.zip` | 日文原版 | `Japanese/save` |
-| `Sakura1440-CN-1.30.zip` | Windows 汉化 v0.1.8+HS | `Chinese/save` |
-| `Sakura1440-CN-1.30.zip` | Windows 汉化 v0.2.0_0222_fix1 | `Chinese-v020/save` |
+| `Sakura1440-Steam-1.31.zip` | Steam 官中 v1.0.2 / v1.18.2 | `Steam-CN/save` 或 `Steam-CN-118/save` |
+| `Sakura1440-JP-1.31.zip` | 日文原版 | `Japanese/save` |
+| `Sakura1440-CN-1.31.zip` | Windows 汉化 v0.1.8+HS | `Chinese/save` |
+| `Sakura1440-CN-1.31.zip` | Windows 汉化 v0.2.0_0222_fix1 | `Chinese-v020/save` |
 
 1. 将 ZIP 内的整个文件夹解压到包含 `Sakura.hcb` 的游戏目录。
 2. Steam 玩家请按[启动选项说明](docs/usage-steam.txt)设置完整路径和 `--steam-launch %command%`，再从库启动。其他版本直接运行解压后的启动器。日文与汉化版可同时安装。
@@ -77,7 +84,7 @@ Steam 官中、日文版和萌译汉化版见 [1.30 Release](https://github.com/
 - 修复 CG 自动及手动缩放时的短暂重影，优化 CG 解码和遮罩转场。
 - 修复全屏片头被裁切的问题，改善 OP1 和 OP2 的 WMV 解码缓冲。
 - 中文版可使用原汉化安装中的 ASS 字幕、字体和 libass 渲染 OP1 与 OP2 的歌词特效。
-- 在 LOG 中点击台词正文回到该次对白，点击头像或喇叭重播语音。按 F7 可选择仍在历史中的较早对白。
+- 在 LOG 中，正文和语音按钮分别高亮。点击正文回到该次对白，点击头像或喇叭重播同一行的语音。按 F7 可选择仍在历史中的较早对白。
 - 手动档、快速档和自动档都会保留本机回跳历史，重启后读档也能继续回跳。同一版本的存档槽共享压缩数据，磁盘预算为 256 MiB。备份时请一起复制实际使用的 `save` 和本机版本目录中的 `rewind-history`。
 - 日文版和汉化版均支持系统字体选择及长字体名称自适应显示。汉化版保留旧档读入后手动存档的修复。
 
@@ -94,6 +101,10 @@ RFVP 修改使用 [MPL 2.0](LICENSE)。使用的第三方代码及相应说明�
 - RFVP 提供 Rust 实现的 FVP 引擎及脚本工具。[xmoezzz/rfvp](https://github.com/xmoezzz/rfvp)
 - ShinkiEMU 提供 v0.1.8+HS 汉化数据结构、资源别名及启动提示的兼容资料。[Project-Shinkirou/ShinkiEMU](https://github.com/Project-Shinkirou/ShinkiEMU)
 - LLVM-MinGW 提供 Windows GNU 构建所用的编译工具链。[mstorsjo/llvm-mingw](https://github.com/mstorsjo/llvm-mingw)
+
+## 问题反馈
+
+请在 [Issues](https://github.com/NovaJack-debug/Sakura-1440p-patch/issues) 提交[故障反馈](https://github.com/NovaJack-debug/Sakura-1440p-patch/issues/new?template=bug.md)或[改进建议](https://github.com/NovaJack-debug/Sakura-1440p-patch/issues/new?template=feature.md)。反馈问题时请注明游戏版本和补丁下载日期，附上复现步骤。请勿上传游戏资源、脚本或存档。
 
 ## 友情链接
 

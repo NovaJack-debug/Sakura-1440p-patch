@@ -4,6 +4,15 @@
 
 `engine/` 保留经过修改的 Rust 文件和依赖锁文件，目录结构与 RFVP 一致。构建日文版时，脚本在同一份源码上应用 [日文版差异](../patches/ja-jp.patch)。日文版保留独立的读档恢复条件，各版共同维护待写入的剧情和回跳历史。
 
+## 1.31 菜单和 LOG 交互
+
+- **鉴赏题字**　鉴赏主菜单的题字已合入 `a_top_s1`。校验底图、夜空和题字后，用 `title_bg1_A` 恢复题字下的背景，在原位置合成同版本的高清 `title_logo1`。不匹配时保留原图。
+- **菜单反馈**　[界面设置](../engine/crates/rfvp/src/rendering/sakura_interface.rs)打开时，脚本暂停，渲染器按鼠标位置切换顶栏图块。存读档页仅在识别到高清按钮图集时切换页码、自动存档、编辑和导航按钮的悬停图块。弹窗打开时停止处理底层悬停。字体选择按钮从原图集恢复樱花底纹，避开字体名区域。
+- **右键返回**　按可见图层识别鉴赏入口、五个子页、CG 大图及设置页。收到右键时留存点击前的画面，等脚本实际切页才开始约 300 毫秒的淡出。每帧最多推进 50 毫秒，避免加载耗时跳过过渡。右键未切页、取消设置确认框或鼠标位于黑边时不播放。
+- **菜单贴图缓存**　[后台预绘](../engine/crates/rfvp/src/rendering/sakura_menu_cache.rs)使用游戏当前的资源映射，在独立线程准备标题题字、鉴赏菜单、首张 CG 缩略图集、立绘选择、角色设置和 LOG 头像等 17 张贴图。完整一组约占 187 MiB 显存。脚本重新装入同一资源时，按名称、尺寸和像素校验值复用 GPU 贴图。更换字体或应用界面设置会重建缓存。预绘尚未完成或图片不匹配时，按原路径绘制，不等待后台线程。
+- **LOG**　[图标和固定文字](../engine/crates/rfvp/src/rendering/sakura_log.rs)按原图名称、尺寸和校验值匹配，仅替换 GPU 贴图。鼠标使用 1280 × 720 脚本坐标。原脚本从下到上编号，行号 0～4 的纵向偏移依次为 560、420、280、140、0。[命中判定](../engine/crates/rfvp/src/sakura_rewind.rs)从脚本绘制例程定位行偏移表，先由坐标确定行，再查滚动槽和语音编号。悬停喇叭或头像时跳过正文高亮，悬停正文时跳过语音高亮。无语音和行间空隙不触发回跳。
+- **对话框功能区**　[功能图标](../engine/crates/rfvp/src/rendering/sakura_function.rs)按原始贴图校验值选择图形，在两倍分辨率下抗锯齿绘制。中文标签独立排版，日文版保留英文标签。`prompt1` 到 `prompt12` 依次绘制指针，`prompt13` 到 `prompt22` 保留圆点放大和透明度变化，帧间隔与显示位置由脚本控制。
+
 ## 1.30 界面、回跳和脚本兼容
 
 - **标题题字**　按尺寸和校验值识别三个版本的 `title_logo1`。在预乘透明度下重建彩色笔画和白边的轮廓，保留原渐变、光晕与英文小字。只放大上传的贴图，位置和显示范围仍由脚本控制。
@@ -50,7 +59,7 @@
 
 ## 构建
 
-准备 Git、Python 3.10 或更新版本、Rust 和 LLVM-MinGW。在 Windows PowerShell 中将 LLVM-MinGW 的 `bin` 放入 `PATH`，确认 `x86_64-w64-mingw32-gcc` 和 `x86_64-w64-mingw32-windres` 可用。1.30 使用 Rust 1.100.1、`x86_64-pc-windows-gnu` 和 LLVM-MinGW 20261117 MSVCRT。
+准备 Git、Python 3.10 或更新版本、Rust 和 LLVM-MinGW。在 Windows PowerShell 中将 LLVM-MinGW 的 `bin` 放入 `PATH`，确认 `x86_64-w64-mingw32-gcc` 和 `x86_64-w64-mingw32-windres` 可用。1.31 使用 Rust 1.100.1、`x86_64-pc-windows-gnu` 和 LLVM-MinGW 20261117 MSVCRT。
 
 [SAKURA_VERSION](../engine/crates/rfvp/SAKURA_VERSION) 统一控制 ZIP 名称、Windows 文件版本、`--version` 和启动日志中的补丁版本。更新版本后同步修改三份使用说明的首行。Cargo.toml 中保留 RFVP 上游版本。
 

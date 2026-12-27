@@ -29,7 +29,7 @@ pub(super) fn ellipse(x: f32, y: f32, w: f32, h: f32) -> bool {
     (x / w).powi(2) + (y / h).powi(2) <= 1.
 }
 
-fn gear(x: f32, y: f32, r: f32) -> bool {
+pub(super) fn gear(x: f32, y: f32, r: f32) -> bool {
     let d = x * x + y * y;
     if d < (0.34 * r).powi(2) || d > r * r {
         return false;

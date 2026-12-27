@@ -315,12 +315,7 @@ fn gallery(
         }
         labels.push((x, pair));
     }
-    let mut out = imageops::resize(
-        &base,
-        src.width() * 2,
-        src.height() * 2,
-        imageops::FilterType::Nearest,
-    );
+    let mut out = fixed::double(&base);
     for (offset, (x, pair)) in labels.into_iter().enumerate() {
         if style.keep_art {
             let index = first + offset;
@@ -393,7 +388,7 @@ fn file_heading(
     };
     let mut base = src.clone();
     clear_margin(&mut base, 224, end);
-    let mut out = imageops::resize(&base, 2560, 1440, imageops::FilterType::Nearest);
+    let mut out = fixed::double(&base);
     fixed::file_page(src, &mut out, save);
     let mut strip = RgbaImage::new(480, 68);
     Label::new(text, 0, 17, 240, 26, WHITE, false)

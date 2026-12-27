@@ -6,11 +6,16 @@ use anyhow::{ensure, Context, Result};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Log {
     pub hits: [usize; 5],
+    pub sheet: usize,
+    pub speaker: usize,
+    pub input: usize,
+    pub offsets: u16,
     pub click: usize,
     pub join: usize,
     pub selected: u16,
     pub slots: u16,
     pub ages: u16,
+    pub voices: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,9 +151,44 @@ impl Sites {
         let join = target(b, click - 5);
         let selected = word(b, click + 1);
         let slots = word(b, click + 7);
+        let voices = word(b, click + 10);
         let ages = word(b, first + 14);
-        if !valid_globals(&[selected, slots, ages], globals)
-            || hits[4] + 33 > click
+        // Two separate, stack-balanced highlight blocks precede the shared
+        // click test. Follow the sheet routine to its row -> Y table.
+        let input = click.checked_sub(20)?;
+        let sheet = input.checked_sub(116)?;
+        let speaker = sheet + 21;
+        let code = &b[sheet..input];
+        if !boundary[sheet]
+            || !boundary[speaker]
+            || !boundary[input]
+            || code[..4] != [11, 212, 9, 15]
+            || code[6..14] != [12, 1, 27, 26, 11, 213, 9, 15]
+            || code[16] != 2
+            || code[21..25] != [11, 206, 9, 15]
+            || code[27..31] != [12, 1, 27, 17]
+            || code[33..38] != [26, 11, 207, 9, 15]
+            || code[40..44] != [12, 1, 27, 17]
+            || code[46] != 17
+            || word(code, 47) != voices
+            || code[49] != 2
+            || [4, 14, 25, 38].iter().any(|&i| word(code, i) != selected)
+            || [31, 44].iter().any(|&i| word(code, i) != slots)
+            || code[102] != 2
+            || code[107..] != [20, 11, 140, 0, 26, 8, 3, 88, 0]
+        {
+            return None;
+        }
+        let place = target(code, 16);
+        if !boundary.get(place).copied().unwrap_or(false)
+            || b.get(place + 20..place + 30)? != [16, 252, 12, 0, 16, 254, 12, 1, 27, 17]
+            || b.get(place + 32..place + 35)? != [3, 90, 0]
+        {
+            return None;
+        }
+        let offsets = word(b, place + 30);
+        if !valid_globals(&[selected, slots, ages, voices, offsets], globals)
+            || hits[4] + 33 > sheet
             || join < click + 33
             || join + 10 > b.len()
             || !boundary[join]
@@ -185,11 +225,16 @@ impl Sites {
         }
         Some(Log {
             hits,
+            sheet,
+            speaker,
+            input,
+            offsets,
             click,
             join,
             selected,
             slots,
             ages,
+            voices,
         })
     }
 
@@ -355,11 +400,16 @@ pub(crate) const REFERENCE: Rewind = Rewind {
     flags: [123, 126, 1964],
     log: Some(Log {
         hits: [0x8af07, 0x8af2f, 0x8af57, 0x8af7f, 0x8afa7],
+        sheet: 0x8b1a9,
+        speaker: 0x8b1be,
+        input: 0x8b21d,
+        offsets: 1322,
         click: 0x8b231,
         join: 0x8b252,
         selected: 1316,
         slots: 1327,
         ages: 1324,
+        voices: 1325,
     }),
 };
 

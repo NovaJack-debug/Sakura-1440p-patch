@@ -2,7 +2,7 @@
 //! page, selection and graph slots while this layer handles input.
 use super::super::{DrawTextureKey, GpuPrimRenderer, MotionManager};
 use super::*;
-use crate::rfvp_render::{GpuCommonResources, GpuTexture};
+use crate::rfvp_render::{GpuCommonResources, GpuTexture, RenderTarget};
 use crate::subsystem::resources::text_manager::{reading, READING_FILE};
 use glam::{vec2, Mat4, Vec3, Vec4};
 use std::path::PathBuf;
@@ -252,8 +252,72 @@ impl Cue {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReturnPage {
+    Gallery,
+    GallerySection(usize),
+    Picture,
+    Options,
+    Interface,
+}
+
+// A native right-click may just dismiss a nested control. Wait for the
+// actual page change before displaying the last presented frame. Keep
+// the pre-click image across intervening script fades and loading frames.
+#[derive(Default)]
+struct MenuReturn {
+    current: Option<ReturnPage>,
+    armed_ms: Option<u64>,
+    elapsed: Option<u64>,
+    frame: Option<RenderTarget>,
+}
+
+impl MenuReturn {
+    const DURATION: u64 = 300;
+
+    fn arm(&mut self) {
+        if self.current.is_some() {
+            self.elapsed = None;
+            self.frame = None;
+            self.armed_ms = Some(0);
+        }
+    }
+
+    fn tick(&mut self, ms: u64) {
+        self.armed_ms = self
+            .armed_ms
+            .map(|t| t.saturating_add(ms.min(50)))
+            .filter(|&t| t < 750);
+        self.elapsed = self
+            .elapsed
+            .map(|t| t.saturating_add(ms.min(50)))
+            .filter(|&t| t < Self::DURATION);
+        if self.elapsed.is_none() && self.armed_ms.is_none() {
+            self.frame = None;
+        }
+    }
+
+    fn observe(&mut self, page: Option<ReturnPage>, blocked: bool) -> Option<f32> {
+        if blocked {
+            *self = Self::default();
+            return None;
+        }
+        if self.current != page {
+            if self.armed_ms.take().is_some() {
+                self.elapsed = Some(0);
+            }
+            self.current = page;
+        }
+        self.elapsed.map(|ms| {
+            let t = ms as f32 / Self::DURATION as f32;
+            1. - t * t * (3. - 2. * t)
+        })
+    }
+}
+
 #[derive(Default)]
 pub(in crate::rendering::gpu_prim) struct Tab {
+    returning: MenuReturn,
     pub(super) settings: Settings,
     path: Option<PathBuf>,
     visible: bool,
@@ -482,6 +546,7 @@ impl Tab {
         if self.reset.pending {
             self.answer_reset(false);
         } else {
+            self.returning.arm();
             self.open = false;
             self.cue = Some(Cue::Cancel);
         }
@@ -1091,6 +1156,7 @@ impl GpuPrimRenderer {
     }
     pub(crate) fn advance_interface(&mut self, ms: u64) -> bool {
         let tab = &mut self.options.tab;
+        tab.returning.tick(ms);
         tab.reset.advance(ms);
         tab.pauses_vm()
     }
@@ -1112,7 +1178,112 @@ impl GpuPrimRenderer {
         pos: (i32, i32),
         inside: bool,
     ) -> bool {
-        self.options.tab.input(e, pos, inside)
+        let tab = &mut self.options.tab;
+        if inside
+            && !tab.open
+            && !tab.modal
+            && tab.exit == Exit::Idle
+            && matches!(
+                e,
+                WindowEvent::MouseInput {
+                    button: MouseButton::Right,
+                    state: winit::event::ElementState::Pressed,
+                    ..
+                }
+            )
+        {
+            tab.returning.arm();
+        }
+        if matches!(e, WindowEvent::Focused(false)) {
+            tab.returning.armed_ms = None;
+        }
+        tab.input(e, pos, inside)
+    }
+
+    pub(in crate::rendering::gpu_prim) fn menu_return_layer(&mut self, motion: &MotionManager) {
+        let tab = &mut self.options.tab;
+        let page = if tab.open {
+            Some(ReturnPage::Interface)
+        } else if tab.visible {
+            Some(ReturnPage::Options)
+        } else {
+            // Use the visible layer, not a loaded slot. The main album
+            // can stay behind a section. BUSTSHOT is only 1262 px wide.
+            let from_cg = matches!(
+                tab.returning.current,
+                Some(ReturnPage::GallerySection(0) | ReturnPage::Picture)
+            );
+            self.draws.iter().rev().find_map(|draw| {
+                let DrawTextureKey::Graph(id) = draw.tex else {
+                    return None;
+                };
+                let g = &motion.graphs()[id as usize];
+                if g.get_width() < 1000
+                    || g.get_height() < 700
+                    || self.vertices[draw.vertex_range.start as usize].color.w <= 0.
+                {
+                    return None;
+                }
+                let path = g.get_texture_path();
+                let name = path.rsplit(['/', '\\']).next()?;
+                if from_cg
+                    && path.split(['/', '\\']).any(|dir| {
+                        dir.eq_ignore_ascii_case("graph_vis")
+                            || dir.eq_ignore_ascii_case("graph_vish")
+                    })
+                {
+                    return Some(ReturnPage::Picture);
+                }
+                if name.eq_ignore_ascii_case("a_top_s1") {
+                    return Some(ReturnPage::Gallery);
+                }
+                if let Some(menus::Menu::Page(index)) = menus::Menu::identify(name) {
+                    return Some(ReturnPage::GallerySection(index));
+                }
+                None
+            })
+        };
+        let blocked = tab.modal || tab.exit != Exit::Idle || tab.reset.active();
+        if let Some(alpha) = tab.returning.observe(page, blocked) {
+            self.emit_sprite_vertices(
+                Mat4::IDENTITY,
+                1280.,
+                720.,
+                glam::Vec2::ZERO,
+                glam::Vec2::ONE,
+                Vec4::new(1., 1., 1., alpha),
+                DrawTextureKey::MenuReturn,
+                false,
+            );
+        }
+    }
+
+    pub(in crate::rendering::gpu_prim) fn capture_menu_return(
+        &mut self,
+        res: &GpuCommonResources,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &RenderTarget,
+    ) {
+        let fade = &mut self.options.tab.returning;
+        if (fade.armed_ms.is_some() || fade.elapsed.is_some()) && fade.frame.is_none() {
+            let frame = RenderTarget::new(
+                res,
+                target.logical_size(),
+                target.backing_size(),
+                Some("Sakura return"),
+            );
+            target.encode_copy_to(encoder, &frame);
+            fade.frame = Some(frame);
+        }
+    }
+
+    pub(in crate::rendering::gpu_prim) fn menu_return_frame(&self) -> &RenderTarget {
+        self.options
+            .tab
+            .returning
+            .frame
+            .as_ref()
+            .expect("return captured before drawing")
     }
 
     // Recognize the drawn sheets, not graph slots that stay loaded during
@@ -1121,12 +1292,12 @@ impl GpuPrimRenderer {
     fn option_header(
         &self,
         motion: &MotionManager,
-    ) -> Option<([usize; 3], Option<usize>, Option<usize>)> {
+    ) -> Option<([usize; NATIVE.len()], Option<usize>, Option<usize>)> {
         if self.options.lang.is_none() || self.virtual_size != (1280, 720) {
             return None;
         }
         let mut sheet = false;
-        let mut anchors = [usize::MAX; 3];
+        let mut anchors = [usize::MAX; NATIVE.len()];
         let mut modal = None;
         let mut exit_layer = None;
         for (n, draw) in self.draws.iter().enumerate() {
@@ -1156,7 +1327,7 @@ impl GpuPrimRenderer {
                 .any(|s| key.eq_ignore_ascii_case(s))
             {
                 sheet = a.color.w >= 0.95 && graph.get_width() == 1280 && graph.get_height() == 720;
-                anchors = [usize::MAX; 3];
+                anchors.fill(usize::MAX);
                 modal = None;
                 exit_layer = None;
             } else if sheet {
@@ -1194,12 +1365,89 @@ impl GpuPrimRenderer {
                     (b.position.x - a.position.x).round() as i32,
                     (b.position.y - a.position.y).round() as i32,
                 );
-                if let Some(i) = NATIVE[..3].iter().position(|&x| x == r) {
+                if let Some(i) = NATIVE.iter().position(|&x| x == r) {
                     anchors[i] = n;
                 }
             }
         }
-        (!anchors.contains(&usize::MAX)).then_some((anchors, modal, exit_layer))
+        (!anchors[..3].contains(&usize::MAX)).then_some((anchors, modal, exit_layer))
+    }
+
+    // CONTINUE shares its controls with the in-game file screen. Only
+    // switch to the matching hover cell in the current frame. Selected
+    // banks, edit modes, clicks and the hit mask stay with the script.
+    fn file_hover(&mut self, motion: &MotionManager) {
+        let Some(cursor) = self.options.tab.cursor else {
+            return;
+        };
+        if self.options.lang.is_none() || self.virtual_size != (1280, 720) {
+            return;
+        }
+        let mut target = None;
+        for draw in self.draws.iter().rev() {
+            let DrawTextureKey::Graph(id) = draw.tex else {
+                continue;
+            };
+            let graph = &motion.graphs()[id as usize];
+            if !matches!(graph.get_width(), 900 | 1280 | 420 | 419) {
+                continue;
+            }
+            let path = graph.get_texture_path();
+            let key = path.rsplit(['/', '\\']).next().unwrap_or_default();
+            if key.eq_ignore_ascii_case("menu_bg")
+                || key.eq_ignore_ascii_case("sys_bg")
+                || key
+                    .get(..9)
+                    .is_some_and(|k| k.eq_ignore_ascii_case("opt_sheet"))
+            {
+                return;
+            }
+            if key.eq_ignore_ascii_case("slf_load_bg") || key.eq_ignore_ascii_case("slf_save_bg") {
+                if let Some((start, offset)) = target {
+                    for vertex in &mut self.vertices[start..start + 6] {
+                        vertex.texture_coordinate += offset / vec2(900., 712.);
+                    }
+                }
+                return;
+            }
+            if target.is_some()
+                || graph.get_width() != 900
+                || graph.get_height() != 712
+                || !key.eq_ignore_ascii_case("slf_prt_sheet")
+                // Only the verified sheet is uploaded at double size.
+                || self.graph_cache.get(&id).map(|g| g.texture.size()) != Some((1800, 1424))
+                || draw.additive
+            {
+                continue;
+            }
+            let start = draw.vertex_range.start as usize;
+            let a = self.vertices[start + 1];
+            let b = self.vertices[start + 2];
+            if a.color.w < 0.95 {
+                continue;
+            }
+            let rect = Rect(
+                a.position.x.round() as i32,
+                a.position.y.round() as i32,
+                (b.position.x - a.position.x).round() as i32,
+                (b.position.y - a.position.y).round() as i32,
+            );
+            if !rect.has(cursor) {
+                continue;
+            }
+            let origin = (a.texture_coordinate * vec2(900., 712.)).round();
+            let offset = match (origin.x as i32, origin.y as i32, rect.2, rect.3) {
+                (x, 432, 30, 25) if x < 720 && x % 30 == 0 => vec2(0., 50.),
+                (x, 457, 30, 25) if x < 630 && x % 30 == 0 => vec2(0., 50.),
+                (630, 457, 100, 25) => vec2(0., 50.),
+                // Both normal and armed edit buttons have a white hover
+                // cell. The armed set keeps its red, green or gold ink.
+                (0 | 350, 612 | 632 | 652, 175, 20) => vec2(175., 0.),
+                (0 | 450, 672 | 692, 150, 20) => vec2(150., 0.),
+                _ => return,
+            };
+            target = Some((start, offset));
+        }
     }
 
     fn interface_piece(&mut self, dst: Rect, u: i32, v: i32) {
@@ -1250,6 +1498,7 @@ impl GpuPrimRenderer {
         motion: &MotionManager,
     ) {
         let Some((anchors, modal, exit_layer)) = self.option_header(motion) else {
+            self.file_hover(motion);
             let tab = &mut self.options.tab;
             tab.visible = false;
             tab.open = false;
@@ -1283,14 +1532,24 @@ impl GpuPrimRenderer {
             let (w, h) = self.options.tab.texture().size();
             let scale = vec2(2. / w as f32, 2. / h as f32);
             for (i, draw) in anchors.into_iter().enumerate() {
-                self.draws[draw].tex = DrawTextureKey::Interface;
+                if draw == usize::MAX {
+                    continue;
+                }
                 let start = self.draws[draw].vertex_range.start as usize;
                 let vertices = &mut self.vertices[start..start + 6];
                 let hot = hover == Some(Action::Native)
                     && self.options.tab.cursor.is_some_and(|p| NATIVE[i].has(p));
-                let target = (if i == 1 { 615. } else { 0. }) + if hot { 205. } else { 0. };
+                let (x, y, stride, _, _) = symbols::HEADER[i];
                 let origin = vertices[1].texture_coordinate;
-                let cell = vec2(target, if i == 2 { 20. } else { 0. });
+                let cell = vec2((x + if hot { stride } else { 0 }) as f32, y as f32);
+                // The paused script cannot update SAVE/LOAD/EXIT. Keep
+                // their own atlas, including the original localized icons.
+                let scale = if i < 3 {
+                    self.draws[draw].tex = DrawTextureKey::Interface;
+                    scale
+                } else {
+                    vec2(1. / 1230., 1. / 744.)
+                };
                 for v in vertices {
                     let offset = (v.texture_coordinate - origin) * vec2(1230., 744.);
                     v.texture_coordinate = (cell + offset) * scale;
@@ -1355,6 +1614,119 @@ impl GpuPrimRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn right_click_waits_for_navigation_and_never_fades_dialogs() {
+        for src in [
+            ReturnPage::Gallery,
+            ReturnPage::GallerySection(0),
+            ReturnPage::GallerySection(1),
+            ReturnPage::GallerySection(2),
+            ReturnPage::GallerySection(3),
+            ReturnPage::GallerySection(4),
+            ReturnPage::Picture,
+            ReturnPage::Options,
+            ReturnPage::Interface,
+        ] {
+            let mut fade = MenuReturn::default();
+            assert_eq!(fade.observe(Some(src), false), None);
+            fade.arm();
+            fade.tick(16);
+            assert_eq!(fade.observe(Some(src), false), None);
+            let to = match src {
+                ReturnPage::Interface => Some(ReturnPage::Options),
+                ReturnPage::GallerySection(_) => Some(ReturnPage::Gallery),
+                ReturnPage::Picture => Some(ReturnPage::GallerySection(0)),
+                _ => None,
+            };
+            assert_eq!(fade.observe(to, false), Some(1.));
+            for _ in 0..3 {
+                fade.tick(50);
+            }
+            assert_eq!(fade.observe(to, false), Some(0.5));
+            for _ in 0..3 {
+                fade.tick(50);
+            }
+            assert_eq!(fade.observe(to, false), None);
+            fade.observe(Some(src), false);
+            fade.arm();
+            assert_eq!(fade.observe(None, true), None);
+            assert_eq!(fade.observe(None, false), None);
+            fade.observe(Some(src), false);
+            fade.arm();
+            for _ in 0..16 {
+                fade.tick(50);
+            }
+            assert_eq!(fade.observe(None, false), None);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn menu_return_gpu() {
+        let dims = (1280, 720);
+        let res = super::super::super::offscreen_resources(dims);
+        let mut renderer = GpuPrimRenderer::new(res.clone(), dims);
+        let target = RenderTarget::new(&res, dims, dims, None);
+        let game = GameData::default();
+        let draw = |renderer: &mut GpuPrimRenderer, bright: f32| {
+            renderer.vertices.clear();
+            renderer.draws.clear();
+            renderer.emit_sprite_vertices(
+                Mat4::IDENTITY,
+                1280.,
+                720.,
+                glam::Vec2::ZERO,
+                glam::Vec2::ONE,
+                Vec4::new(bright, bright, bright, 1.),
+                DrawTextureKey::White,
+                false,
+            );
+            renderer.root0_draw_end = 1;
+            renderer.menu_return_layer(&game.motion_manager);
+            renderer.vb.write(&res.queue, &renderer.vertices);
+            let mut enc = res.device.create_command_encoder(&Default::default());
+            renderer.capture_prev_frame(&res, &mut enc, &target);
+            for overlay in [false, true] {
+                renderer.draw_reading_tree(&res, &mut enc, &target, overlay);
+            }
+            let read = target.encode_readback_rgba8(&res.device, &mut enc);
+            res.queue.submit(Some(enc.finish()));
+            read.map_to_rgba8(&res.device)[4 * (360 * 1280 + 640)]
+        };
+        renderer.options.tab.visible = true;
+        renderer.options.tab.open = true;
+        assert_eq!(draw(&mut renderer, 1.), 255);
+        let right = WindowEvent::MouseInput {
+            device_id: winit::event::DeviceId::dummy(),
+            button: MouseButton::Right,
+            state: winit::event::ElementState::Pressed,
+        };
+        assert!(renderer.interface_input(&right, (100, 100), true));
+        assert!(!renderer.advance_interface(16));
+        let mut pixels = vec![draw(&mut renderer, 0.)];
+        for _ in 0..6 {
+            assert!(!renderer.advance_interface(50));
+            pixels.push(draw(&mut renderer, 0.));
+        }
+        println!("menu return samples {pixels:?}");
+        assert_eq!((pixels[0], pixels[6]), (255, 0));
+        assert!(pixels.windows(2).all(|pair| pair[0] > pair[1]));
+        assert!(renderer.options.tab.returning.frame.is_none());
+        // A script may first clear the old menu, then replace the sheet.
+        // The fade must use the last frame before the click, even after
+        // a long frame and a dark intermediate draw.
+        assert_eq!(draw(&mut renderer, 1.), 255);
+        assert!(!renderer.interface_input(&right, (100, 100), true));
+        renderer.advance_interface(900);
+        assert_eq!(draw(&mut renderer, 0.), 0);
+        renderer.advance_interface(16);
+        renderer.options.tab.visible = false;
+        assert_eq!(draw(&mut renderer, 0.), 255);
+        renderer.advance_interface(900);
+        let next = draw(&mut renderer, 0.);
+        assert!(next > 0 && next < 255);
+    }
+
     #[test]
     fn reset_is_local_animated_and_cancellable() {
         let mut tab = Tab {
@@ -1672,9 +2044,30 @@ mod tests {
                 game.vfs.add_loose_file(&path, bytes.clone());
                 game.motion_manager.load_graph(slot, &path, bytes).unwrap();
             }
+            let album = std::fs::read(dir.path().join("a_top_s1.art")).ok();
+            if let Some(buf) = album.as_ref() {
+                game.motion_manager
+                    .load_graph(8, "graph/a_top_s1", buf.clone())
+                    .unwrap();
+                for (i, key) in ["a_cg_s1", "a_mem_s1", "a_mov_s1", "a_snd_s1", "a_bus_s1"]
+                    .iter()
+                    .enumerate()
+                {
+                    let bytes = std::fs::read(dir.path().join(format!("{key}.art"))).unwrap();
+                    game.motion_manager
+                        .load_graph(11 + i as u16, &format!("graph/{key}"), bytes)
+                        .unwrap();
+                }
+            }
             renderer.sync_options_font(&game);
             assert!(renderer.options.tab.panel.is_some());
-            for id in [0, 1, 5, 6, 7] {
+            for (id, key) in [(9, "slf_load_bg"), (10, "slf_prt_sheet")] {
+                let data = std::fs::read(dir.path().join(format!("{key}.art"))).unwrap();
+                game.motion_manager
+                    .load_graph(id, &format!("graph/{key}"), data)
+                    .unwrap();
+            }
+            for id in [0, 1, 5, 6, 7, 9, 10] {
                 renderer.upload_graph_if_needed(
                     &res,
                     id,
@@ -1740,6 +2133,89 @@ mod tests {
                 renderer.interface_layer(&res, &game.motion_manager);
             };
             let build = |renderer: &mut GpuPrimRenderer, modal| build_frame(renderer, modal, false);
+            let right = WindowEvent::MouseInput {
+                device_id: winit::event::DeviceId::dummy(),
+                button: MouseButton::Right,
+                state: winit::event::ElementState::Pressed,
+            };
+            for page in [ReturnPage::Options, ReturnPage::Gallery] {
+                if page == ReturnPage::Gallery && album.is_none() {
+                    continue;
+                }
+                if page == ReturnPage::Options {
+                    build(&mut renderer, false);
+                } else {
+                    renderer.draws.clear();
+                    renderer.vertices.clear();
+                    renderer.emit_sprite_vertices(
+                        Mat4::IDENTITY,
+                        1280.,
+                        720.,
+                        glam::Vec2::ZERO,
+                        glam::Vec2::ONE,
+                        Vec4::ONE,
+                        DrawTextureKey::Graph(8),
+                        false,
+                    );
+                    renderer.interface_layer(&res, &game.motion_manager);
+                }
+                renderer.menu_return_layer(&game.motion_manager);
+                assert!(renderer.options.tab.returning.current == Some(page));
+                assert!(!renderer.interface_input(&right, (100, 100), false));
+                assert!(renderer.options.tab.returning.armed_ms.is_none());
+                assert!(!renderer.interface_input(&right, (100, 100), true));
+                renderer.draws.clear();
+                renderer.vertices.clear();
+                renderer.interface_layer(&res, &game.motion_manager);
+                renderer.menu_return_layer(&game.motion_manager);
+                assert!(matches!(
+                    renderer.draws.last().unwrap().tex,
+                    DrawTextureKey::MenuReturn
+                ));
+                renderer.options.tab.returning = MenuReturn::default();
+            }
+            if album.is_some() {
+                for index in 0..5 {
+                    let section = |renderer: &mut GpuPrimRenderer, layers: &[u16]| {
+                        renderer.draws.clear();
+                        renderer.vertices.clear();
+                        for &id in layers {
+                            let g = &game.motion_manager.graphs()[id as usize];
+                            renderer.emit_sprite_vertices(
+                                Mat4::IDENTITY,
+                                g.get_width() as f32,
+                                g.get_height() as f32,
+                                glam::Vec2::ZERO,
+                                glam::Vec2::ONE,
+                                Vec4::ONE,
+                                DrawTextureKey::Graph(id),
+                                false,
+                            );
+                        }
+                        renderer.interface_layer(&res, &game.motion_manager);
+                        renderer.menu_return_layer(&game.motion_manager);
+                    };
+                    section(&mut renderer, &[8, 11 + index as u16]);
+                    assert!(
+                        renderer.options.tab.returning.current
+                            == Some(ReturnPage::GallerySection(index))
+                    );
+                    assert!(!renderer.interface_input(&right, (800, 400), true));
+                    renderer.advance_interface(900);
+                    section(&mut renderer, &[8, 11 + index as u16]);
+                    assert_eq!(renderer.draws.len(), 2);
+                    section(&mut renderer, &[8]);
+                    assert!(matches!(
+                        renderer.draws.last().unwrap().tex,
+                        DrawTextureKey::MenuReturn
+                    ));
+                    assert_eq!(renderer.vertices.last().unwrap().color.w, 1.);
+                    renderer.advance_interface(40);
+                    section(&mut renderer, &[8]);
+                    assert!((0.01..0.999).contains(&renderer.vertices.last().unwrap().color.w));
+                    renderer.options.tab.returning = MenuReturn::default();
+                }
+            }
             build(&mut renderer, false);
             assert!(renderer.options.tab.visible);
             renderer.options.tab.path = None;
@@ -1767,6 +2243,21 @@ mod tests {
                 frame
             };
             let actual = capture(&mut renderer, "page");
+            for i in 3..6 {
+                let Rect(x, y, ..) = NATIVE[i];
+                renderer.options.tab.cursor = Some((x + 8, y + 8));
+                build(&mut renderer, false);
+                let hot = capture(&mut renderer, &format!("header{i}"));
+                let point = (x as u32 * 2 + 12, y as u32 * 2 + 12);
+                assert_ne!(actual[point], WHITE);
+                assert_eq!(hot[point], WHITE);
+            }
+            renderer.options.tab.cursor = None;
+            build(&mut renderer, false);
+            assert_eq!(
+                checksum(&actual),
+                checksum(&capture(&mut renderer, "leave"))
+            );
             let tab = &mut renderer.options.tab;
             tab.cursor = Some((RESET.0 + 6, RESET.1 + 3));
             assert!(tab.press(MouseButton::Left));
@@ -1807,6 +2298,82 @@ mod tests {
             build_frame(&mut renderer, false, true);
             let native = capture(&mut renderer, "exitNative");
             assert_eq!(checksum(&native), checksum(&farewell));
+            let files = |renderer: &mut GpuPrimRenderer, cursor, modal| {
+                renderer.draws.clear();
+                renderer.vertices.clear();
+                renderer.options.tab.cursor = cursor;
+                for (id, u, v, Rect(x, y, w, h)) in [
+                    (9, 0, 0, Rect(0, 0, 1280, 720)),
+                    (10, 0, 532, Rect(70, 80, 30, 25)),
+                    (10, 30, 432, Rect(70, 110, 30, 25)),
+                    (10, 600, 457, Rect(140, 500, 30, 25)),
+                    (10, 630, 457, Rect(70, 530, 100, 25)),
+                    (10, 0, 612, Rect(195, 20, 175, 20)),
+                    (10, 0, 632, Rect(380, 20, 175, 20)),
+                    (10, 0, 652, Rect(565, 20, 175, 20)),
+                    (10, 0, 672, NATIVE[4]),
+                    (10, 0, 692, NATIVE[5]),
+                ] {
+                    let size = if id == 9 {
+                        vec2(1280., 720.)
+                    } else {
+                        vec2(900., 712.)
+                    };
+                    renderer.emit_sprite_vertices(
+                        Mat4::from_translation(Vec3::new(x as f32, y as f32, 0.)),
+                        w as f32,
+                        h as f32,
+                        vec2(u as f32, v as f32) / size,
+                        vec2((u + w) as f32, (v + h) as f32) / size,
+                        Vec4::ONE,
+                        DrawTextureKey::Graph(id),
+                        false,
+                    );
+                }
+                if modal {
+                    renderer.emit_sprite_vertices(
+                        Mat4::from_translation(Vec3::new(430., 299., 0.)),
+                        420.,
+                        122.,
+                        vec2(0., 0.),
+                        vec2(1., 1.),
+                        Vec4::ONE,
+                        DrawTextureKey::Graph(5),
+                        false,
+                    );
+                }
+                renderer.root0_draw_end = renderer.draws.len();
+                renderer.interface_layer(&res, &game.motion_manager);
+            };
+            files(&mut renderer, None, false);
+            let idle = capture(&mut renderer, "fileIdle");
+            for (x, y) in [
+                (75, 115),
+                (145, 505),
+                (75, 535),
+                (200, 25),
+                (385, 25),
+                (570, 25),
+                (950, 25),
+                (1110, 25),
+            ] {
+                files(&mut renderer, Some((x, y)), false);
+                let hot = capture(&mut renderer, &format!("file{x}_{y}"));
+                let point = (x as u32 * 2, y as u32 * 2);
+                assert_ne!(idle[point], WHITE);
+                assert_eq!(hot[point], WHITE);
+                assert_eq!(hot[(150, 170)], WHITE);
+            }
+            files(&mut renderer, Some((75, 115)), true);
+            assert_eq!(
+                capture(&mut renderer, "fileModal")[(150, 230)],
+                idle[(150, 230)]
+            );
+            files(&mut renderer, None, false);
+            assert_eq!(
+                checksum(&capture(&mut renderer, "fileLeave")),
+                checksum(&idle)
+            );
             renderer.options.tab.open = true;
             build(&mut renderer, false);
             let baseline = atlas(&renderer.options, true).unwrap().into_rgba8();

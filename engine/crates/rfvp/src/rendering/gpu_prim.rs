@@ -35,6 +35,8 @@ use crate::subsystem::resources::{
 enum DrawTextureKey {
     #[cfg(windows)]
     Interface,
+    #[cfg(windows)]
+    MenuReturn,
     Graph(u16),
     White,
     Mask,
@@ -54,7 +56,7 @@ struct DrawItem {
 #[derive(Debug)]
 struct GraphGpuEntry {
     generation: u64,
-    texture: GpuTexture,
+    texture: Arc<GpuTexture>,
 }
 
 /// GPU primitive renderer for Sprt/Tile/Group traversal.
@@ -66,6 +68,8 @@ struct GraphGpuEntry {
 pub struct GpuPrimRenderer {
     #[cfg(windows)]
     options: sakura_options::Options,
+    #[cfg(windows)]
+    menu_cache: sakura_options::MenuCache,
     pub portrait_view: portrait_view::PortraitView,
     virtual_size: (u32, u32),
     vb: VertexBuffer<PosColTexVertex>,
@@ -150,6 +154,8 @@ impl GpuPrimRenderer {
         Self {
             #[cfg(windows)]
             options: Default::default(),
+            #[cfg(windows)]
+            menu_cache: sakura_options::MenuCache::new(resources.clone()),
             portrait_view: Default::default(),
             virtual_size,
             vb,
@@ -239,6 +245,7 @@ impl GpuPrimRenderer {
     #[cfg(windows)]
     pub(crate) fn sync_options_font(&mut self, game: &crate::subsystem::world::GameData) {
         if self.options.sync(game) {
+            self.menu_cache.prepare(game, &self.options);
             let graphs = game.motion_manager.graphs();
             self.graph_cache.retain(|id, _| {
                 !graphs.get(*id as usize).is_some_and(|g| sakura_options::affected(g.get_texture_path()))
@@ -360,6 +367,8 @@ impl GpuPrimRenderer {
         encoder: &mut wgpu::CommandEncoder,
         target: &RenderTarget,
     ) {
+        #[cfg(windows)]
+        self.capture_menu_return(resources, encoder, target);
         if !self.wants_prev_frame {
             self.prev_frame = None;
             return;
@@ -487,7 +496,7 @@ impl GpuPrimRenderer {
             }
 
             if graph.load_kind == GraphBuffLoadKind::RawRgba {
-                if e.texture.update_rgba8(resources, img) {
+                if Arc::get_mut(&mut e.texture).is_some_and(|tex| tex.update_rgba8(resources, img)) {
                     e.generation = gen;
                     return;
                 }
@@ -496,6 +505,13 @@ impl GpuPrimRenderer {
             // Fallback: recreate texture on format/size changes.
         }
 
+        #[cfg(windows)]
+        if !Self::use_nearest_graph_sampler(graph_id, graph) {
+            if let Some(texture) = self.menu_cache.find(graph.get_texture_path(), img) {
+                self.graph_cache.insert(graph_id, GraphGpuEntry { generation: gen, texture });
+                return;
+            }
+        }
         #[cfg(windows)]
         let options_image = self.options.render(graph.get_texture_path(), img);
         #[cfg(windows)]
@@ -509,7 +525,7 @@ impl GpuPrimRenderer {
             graph_id,
             GraphGpuEntry {
                 generation: gen,
-                texture: tex,
+                texture: Arc::new(tex),
             },
         );
     }
@@ -518,6 +534,8 @@ impl GpuPrimRenderer {
         match key {
             #[cfg(windows)]
             DrawTextureKey::Interface => self.options.tab.texture().bind_group(),
+            #[cfg(windows)]
+            DrawTextureKey::MenuReturn => self.menu_return_frame().bind_group(),
             DrawTextureKey::White => self.white.bind_group(),
             DrawTextureKey::Mask => self.mask_texture.as_ref().expect("mask texture uploaded").texture.bind_group(),
             DrawTextureKey::PrevFrame => self.prev_frame.as_ref().expect("prev frame captured").bind_group(),
@@ -1108,7 +1126,7 @@ impl GpuPrimRenderer {
             let generation = self.mask_frame.generation;
             let updated = self.mask_texture.as_mut().map_or(false, |entry| {
                 if entry.generation == generation { return true; }
-                if entry.texture.update_rgba8(resources, image) {
+                if Arc::get_mut(&mut entry.texture).is_some_and(|tex| tex.update_rgba8(resources, image)) {
                     entry.generation = generation;
                     true
                 } else { false }
@@ -1117,7 +1135,7 @@ impl GpuPrimRenderer {
                 self.mask_texture = Some(GraphGpuEntry {
                     generation,
                     // sRGB: the colors are a captured frame's (or black).
-                    texture: GpuTexture::new(resources, image, Some("dissolve_mask")),
+                    texture: Arc::new(GpuTexture::new(resources, image, Some("dissolve_mask"))),
                 });
             }
             self.emit_sprite_vertices(Mat4::IDENTITY,
@@ -1152,6 +1170,8 @@ impl GpuPrimRenderer {
 
         #[cfg(windows)]
         self.interface_layer(resources, motion);
+        #[cfg(windows)]
+        self.menu_return_layer(motion);
 
         for draw in &mut self.draws {
             if let DrawTextureKey::Graph(id @ 4064..=4095) = draw.tex {
@@ -1357,7 +1377,7 @@ fn adaptive_gpu() {
     for (x,_,p) in img.enumerate_pixels_mut() {
         if (20..24).contains(&(x%48)) || (40..44).contains(&x) || (52..56).contains(&x) { *p=image::Rgba([255;4]); }
     }
-    renderer.graph_cache.insert(4064,GraphGpuEntry{generation:0,texture:GpuTexture::new(&res,&DynamicImage::ImageRgba8(img),None)});
+    renderer.graph_cache.insert(4064,GraphGpuEntry{generation:0,texture:Arc::new(GpuTexture::new(&res,&DynamicImage::ImageRgba8(img),None))});
     for (x,w,col,tex) in [
         (0.,48.,vec4(0.05,0.05,0.05,1.),DrawTextureKey::White),
         (48.,48.,Vec4::ONE,DrawTextureKey::White),

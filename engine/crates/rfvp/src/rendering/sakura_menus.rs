@@ -140,7 +140,7 @@ impl Menu {
             | (Self::Hint, (435, 49), 0x1b3a2c5f) => return Some(hint(w, h, jp, fonts, style)),
             _ => return None,
         }
-        let mut out = imageops::resize(&base, 2 * w, 2 * h, imageops::FilterType::Nearest);
+        let mut out = fixed::double(&base);
         match self {
             Self::Page(i) => fixed::side(src, &mut out, START[i]),
             Self::Album => fixed::album(src, &mut out),
