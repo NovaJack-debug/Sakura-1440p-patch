@@ -141,6 +141,19 @@ impl Menu {
             _ => return None,
         }
         let mut out = imageops::resize(&base, 2 * w, 2 * h, imageops::FilterType::Nearest);
+        match self {
+            Self::Page(i) => fixed::side(src, &mut out, START[i]),
+            Self::Album => fixed::album(src, &mut out),
+            Self::Files => fixed::file_controls(src, &mut out),
+            Self::Costumes => {
+                for y in [0, 50, 300, 350, 400, 450] {
+                    for x in (0..1170).step_by(130) {
+                        fixed::picture(src, &mut out, (x, y, 130, 50));
+                    }
+                }
+            }
+            Self::Hint => unreachable!(),
+        }
         for item in items {
             item.paint(fonts, &mut out, style);
         }
@@ -152,7 +165,7 @@ impl Menu {
 }
 
 // The first column is translucent, the next two are white. Edit actions have
-// separate red/green/yellow modes. Keep the icon and cell border pixel exact.
+// separate red/green/yellow modes. Reserve the icon column for the fixed pass.
 fn button(
     img: &mut RgbaImage,
     items: &mut Vec<Label>,
@@ -473,17 +486,25 @@ mod tests {
                     }
                     for (x, y, p) in src.enumerate_pixels() {
                         let protected = match menu {
-                            Menu::Album => y >= 120 || x >= 525 || (y >= 100 && x >= 450),
+                            Menu::Album => {
+                                (y < 120 && (x >= 525 || (y >= 100 && x >= 450)))
+                                    || (y >= 392 && x >= 710)
+                            }
                             Menu::Files => {
-                                y < 457 || (y < 582 && x < 630) || (582..612).contains(&y)
+                                y < 432
+                                    || (y < 582 && x >= 730)
+                                    || ((582..612).contains(&y) && x >= 202)
                             }
                             Menu::Costumes => {
-                                !(150..250).contains(&y) || x >= 780 || (y >= 200 && x >= 520)
+                                (100..150).contains(&y)
+                                    || (250..300).contains(&y)
+                                    || ((150..250).contains(&y)
+                                        && (x >= 780 || (y >= 200 && x >= 520)))
                             }
                             Menu::Page(i) => {
-                                y < START[i] && (i != 4 || x < 1022)
+                                y < 10 && (i != 4 || x < 1022)
                                     || x == if i == 4 { 2 } else { 10 }
-                                    || (x >= 46 && (i != 4 || x < 1022))
+                                    || (x >= 47 && (i != 4 || x < 1022))
                             }
                             Menu::Hint => false,
                         };

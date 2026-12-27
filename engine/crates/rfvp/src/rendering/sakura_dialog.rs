@@ -142,7 +142,7 @@ impl Sprite {
             }
             Self::Panel if matches!((w, h), (420, 122) | (419, 120)) => {
                 let (base, y) = clean_panel(src, false)?;
-                out = expand(&base);
+                out = fixed::panel(&base);
                 let text = if jp {
                     "確認ダイアログを表示する"
                 } else {
@@ -208,7 +208,7 @@ pub(super) fn clean_panel(src: &RgbaImage, remove_box: bool) -> Option<(RgbaImag
         _ => return None,
     };
     // Only the caption is baked into menu_bg. Native dialogs keep the checkbox
-    // at x=109..121 and the separate menu_chk checkmark intact.
+    // at x=109..121. The separate menu_chk checkmark is redrawn at upload.
     let paper = src[(125, 91)];
     let petal = src[(300, 99)];
     // Native left/right contours of the petal under the text.
@@ -402,7 +402,7 @@ mod tests {
                             Sprite::Panel => {
                                 assert_eq!(out[(420, 80)][3], 255);
                                 for (x, y, p) in src.enumerate_pixels() {
-                                    if x < 124 || y < 94 || y > 115 {
+                                    if (x < 124 || y < 94 || y > 115) && p[0] > 125 {
                                         let actual = out[(x * 2, y * 2)];
                                         assert_eq!(&actual.0[..3], &p.0[..3]);
                                         assert!(actual[3] >= p[3]);

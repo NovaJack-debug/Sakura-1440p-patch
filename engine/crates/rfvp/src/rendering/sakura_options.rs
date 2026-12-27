@@ -11,6 +11,8 @@ use image::{DynamicImage, Rgba, RgbaImage};
 
 #[path = "sakura_dialog.rs"]
 mod dialog;
+#[path = "sakura_fixed.rs"]
+mod fixed;
 #[path = "sakura_option_help.rs"]
 mod help;
 #[path = "sakura_option_labels.rs"]
@@ -130,6 +132,9 @@ impl Options {
     }
 
     pub(super) fn render(&self, path: &str, src: &DynamicImage) -> Option<DynamicImage> {
+        if let Some(image) = src.as_rgba8().and_then(|src| fixed::artwork(path, src)) {
+            return Some(DynamicImage::ImageRgba8(image));
+        }
         let fonts = self.faces(self.applied)?;
         if let Some(page) = title::Page::identify(path) {
             return page
@@ -152,6 +157,7 @@ impl Options {
         let mut items = Vec::new();
         let mut meters = Vec::new();
         let mut subtitle = None;
+        let mut portrait = None;
         let base = match src.dimensions() {
             (1280, 720) if name.starts_with("opt_sheet") => {
                 let page = name.strip_prefix("opt_sheet")?.parse::<usize>().ok()?;
@@ -169,9 +175,20 @@ impl Options {
                 img
             }
             (1080, 660) => {
-                let (lang, second, short) = labels::portraits(&name, crc)?;
                 let mut img = src.clone();
-                captions(&mut img, lang, second, short, &mut items);
+                if matches!(
+                    (name.as_str(), crc),
+                    ("opt_o_pts1", 0xec7abf68)
+                        | ("opt_o_pts2", 0xa8859092 | 0x11554510 | 0xd251c0ca)
+                        | ("opt_v_pts1", 0xba548455)
+                        | ("opt_v_pts2", 0x9768a5ad)
+                ) {
+                    portrait = Some(true);
+                } else {
+                    let (lang, second, short) = labels::portraits(&name, crc)?;
+                    captions(&mut img, lang, second, short, &mut items);
+                    portrait = Some(false);
+                }
                 img
             }
             (w, h) => {
@@ -187,9 +204,16 @@ impl Options {
             base.height() * 2,
             image::imageops::FilterType::Nearest,
         );
+        if let Some(unknown) = portrait {
+            fixed::portraits(src, &mut out, unknown);
+        }
+        if subtitle.is_some() {
+            fixed::options(src, &mut out, name == "opt_sheet3");
+        }
         if name == "opt_parts" {
             symbols::paint_header(&mut out, false);
             symbols::speakers(&mut out);
+            fixed::checks(&mut out);
             // The VM assembles every percentage and speed from ten
             // individual 11x15 digit sprites. Never cross a cell boundary.
             for y in 1128..1158 {
@@ -647,14 +671,17 @@ fn buttons(img: &mut RgbaImage, lang: Language, items: &mut Vec<Label>) {
         Label::new("The volume cannot be set", 346, 520, 320, 19, WHITE, true).within_height(26),
     );
     // The inactive picker's other states are separated by a name field.
+    let inactive = img[(286, 540)];
     for (x, fill, ink) in [
-        (285, Rgba([41, 24, 16, 77]), WHITE),
+        (285, inactive, WHITE),
         (670, PEACH, DARK),
         (770, WHITE, DARK),
     ] {
-        for y in 536..562 {
-            for i in x + 2..x + 98 {
-                img[(i, y)] = if x == 285 { img[(x + 1, 540)] } else { fill };
+        // Fill the entire 100x30 cell, including both one-pixel rules
+        // and their antialias fringe. Leave the adjacent name field alone.
+        for y in 534..564 {
+            for i in x..x + 100 {
+                img[(i, y)] = fill;
             }
         }
         items.push(
@@ -854,6 +881,19 @@ mod tests {
     }
 
     #[test]
+    fn picker_removes_rules_without_touching_the_name_field() {
+        let mut img = RgbaImage::from_pixel(1230, 744, WHITE);
+        let paper = Rgba([41, 24, 16, 77]);
+        img[(286, 540)] = paper;
+        buttons(&mut img, Language::Meng, &mut Vec::new());
+        for y in 534..564 {
+            assert!((285..385).all(|x| img[(x, y)] == paper));
+            assert_eq!(img[(284, y)], WHITE);
+            assert_eq!(img[(385, y)], WHITE);
+        }
+    }
+
+    #[test]
     fn all_button_states_fit_and_absent_controls_stay_absent() {
         for lang in [
             Language::Meng,
@@ -907,6 +947,10 @@ mod tests {
                 "a_bus_s1.art",
                 "a_bu_cp1.art",
                 "a_cg_p3.art",
+                "a_cg_cp1.art",
+                "a_snd_cp1.art",
+                "a_sndt_002.art",
+                "opt_o_pts1.nvsg",
             ]
             .into_iter()
             .filter(|f| root.join(f).exists()),
@@ -948,7 +992,17 @@ mod tests {
                 .set_system_fontface_id(FONTFACE_MS_MINCHO);
             renderer.sync_options_font(&game);
             if run == 0 {
-                assert!(renderer.graph_cache.is_empty());
+                // Fixed artwork remains resident across a font change.
+                for (slot, file) in files.iter().enumerate() {
+                    let fixed = file.starts_with("a_sndt_")
+                        || file.starts_with("a_snd_cp")
+                        || file.starts_with("a_cg_cp");
+                    assert_eq!(
+                        renderer.graph_cache.contains_key(&(slot as u16)),
+                        fixed,
+                        "{file}"
+                    );
+                }
             }
         }
         res.device.poll(wgpu::Maintain::Wait);

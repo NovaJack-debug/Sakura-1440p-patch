@@ -1461,6 +1461,11 @@ impl TextItem {
         if self.speaker() { return true; }
         matches!((self.w,self.h,self.text_size1),(851,150,33)|(830,360,33)|(800,120,30))
     }
+    fn option_preview(&self) -> bool {
+        // Both OPTION pages bind this buffer to a 383x73 cutout. The
+        // font name field and the list of available faces use other sizes.
+        (self.w, self.h, self.main_gap_x) == (383, 100, -5)
+    }
     pub(crate) fn adaptive_luma(&self) -> Option<f32> {
         if !self.dialogue() || reading().1 != 2 {return None;}
         let linear = |v:u8| ((v as f32 / 255.0 + 0.055)/1.055).powf(2.4);
@@ -2825,14 +2830,57 @@ impl TextItem {
         self.apply_reveal_delta_to_current_target();
     }
 
+    // The sample is printed repeatedly. Measure advances before allocating
+    // a surface so a wide face does not require several full raster passes.
+    fn option_sample_size(&self, fonts: &FontEnumerator, gaiji: &GaijiManager) -> u8 {
+        let faces = fonts.get_font_fallback_set(self.text_font_idx1);
+        let ruby = fonts.get_font_fallback_set(self.text_font_idx2);
+        let limit = self.text_size1.min(33);
+        let mut fallback = limit.min(12);
+        'sizes: for size in (fallback..=limit).rev() {
+            let mut x = i32::from(self.x.max(self.line_start_x));
+            let mut second = false;
+            let mut has_text = false;
+            let mut punctuation = false;
+            for item in &self.content_items {
+                let ch = match item {
+                    FontItem::Font(ch) => Some(*ch),
+                    FontItem::Wait(_) => continue,
+                    _ => None,
+                };
+                let advance = self.measure_item_advance(
+                    &faces, &ruby, f32::from(size), f32::from(self.text_size2),
+                    gaiji, self.text_size1, self.text_size2, item, 0,
+                );
+                if ch == Some('\n') || self.should_wrap_before_item(x, has_text, advance, ch) {
+                    if second { continue 'sizes; }
+                    second = true;
+                    x = i32::from(self.line_start_x);
+                    if ch == Some('\n') {
+                        has_text = false;
+                        continue;
+                    }
+                    punctuation = ch.is_some_and(|c| self.is_line_start_prohibited(c));
+                }
+                x += advance;
+                has_text = true;
+            }
+            if !punctuation { return size; }
+            fallback = fallback.max(size);
+        }
+        fallback
+    }
+
     fn rasterize_full(&mut self, fonts: &FontEnumerator, gaiji: &GaijiManager) -> Result<()> {
-        // Only Sakura dialogue, full-page narration and the five LOG surfaces.
         // The font picker and name plates have separate spacing rules.
         let gap = match (self.w, self.h, self.text_size1, self.main_gap_x) {
+            _ if self.option_preview() => 0,
             (851, 150, 33, -5) | (830, 360, 33, -5) | (800, 120, 30, -4) => 0,
             _ => i32::from(self.main_gap_x),
         };
-        let size = if self.dialogue() {
+        let size = if self.option_preview() {
+            self.option_sample_size(fonts, gaiji)
+        } else if self.dialogue() {
             ((self.text_size1 as u16 * reading().0 as u16 + 50)/100).min(255) as u8
         } else { self.text_size1 };
         let (old,seen,wait)=(self.total_chars,self.visible_chars,self.next_wait_index);
@@ -2889,7 +2937,8 @@ impl TextItem {
         let (main_size, ruby_size) = (crate::font::psx_cell() as f32, crate::font::psx_cell() as f32);
         // Only enlarge outlined dialogue at rasterization time. The logical
         // advances, wrap width, ruby, and small font-menu samples stay unchanged.
-        let boost = if (!self.dialogue() || reading().1 != 0) && render_scale >= 1.5 && main_size >= 26.0 && self.outline_size1 > 0 {
+        let preview = self.option_preview();
+        let boost = if !preview && (!self.dialogue() || reading().1 != 0) && render_scale >= 1.5 && main_size >= 26.0 && self.outline_size1 > 0 {
             (main_size * 0.09).min(3.0)
         } else {
             0.0
@@ -2924,10 +2973,16 @@ impl TextItem {
         } else {
             0
         };
-        let line_h = ruby_block_h + main_size.round() as i32 + self.line_gap_y as i32;
+        // The preview starts 13 pixels above the opening. Keep both rows
+        // centered in it, even if the selected face needs a smaller size.
+        let line_h = if preview { 37 } else {
+            ruby_block_h + main_size.round() as i32 + self.line_gap_y as i32
+        };
 
         let mut pen_x = (self.x as i32).max(self.line_start_x as i32);
-        let mut pen_y = self.y as i32 + ruby_block_h;
+        let mut pen_y = if preview { 14 + (35 - i32::from(size)) / 2 } else {
+            self.y as i32 + ruby_block_h
+        };
 
         let mut total_required_units: i64 = 0;
         let mut line_has_any = false;
@@ -4196,6 +4251,62 @@ impl TextManager {
 #[cfg(test)]
 mod hidpi_surface_tests {
     use super::*;
+
+    #[test]
+    fn option_sample_fits_both_static_and_animated_rows() {
+        let mut fonts = FontEnumerator::new();
+        let gaiji = GaijiManager::new();
+        let mut faces = vec![None];
+        if let Some(dir) = std::env::var_os("WINDIR") {
+            for name in ["msyh.ttc", "simkai.ttf"] {
+                if let Some(id) = fonts.add_font_file(&Path::new(&dir).join("Fonts").join(name)) {
+                    faces.push(Some(id));
+                }
+            }
+        }
+        for (run, face) in faces.into_iter().enumerate() {
+            fonts.set_forced_font(face);
+            for (index, text) in [
+                "有一片不知从何处飞来的小小花瓣，从车窗的缝隙飞入了车厢——",
+                "そのほんの少しの隙間から、どこからか小さな春色が舞い込んで――",
+            ].into_iter().enumerate() {
+                let mut item = TextItem::new();
+                item.loaded = true;
+                item.w = 383;
+                item.h = 100;
+                item.text_size1 = 33;
+                item.text_size2 = 16;
+                item.outline_size1 = 5;
+                item.shadow_distance = 5;
+                item.color1 = ColorItem::white();
+                item.color2 = ColorItem::black();
+                item.color3 = ColorItem::black();
+                item.ruby_text_mode = 2;
+                item.ruby_extra_y = -2;
+                item.main_gap_x = -5;
+                item.line_gap_y = -5;
+                item.line_start_x = 5;
+                item.wrap_reserve_right = 6;
+                item.speed = 1;
+                item.set_render_scale(2.0);
+                item.parse_content_text(text);
+                item.rasterize_full(&fonts, &gaiji).unwrap();
+                assert_eq!(item.reveal_queue.len(), text.chars().count());
+                let next = item.reveal_queue.iter().position(|g| g.rect.y >= 92).unwrap();
+                assert!(!item.is_line_start_prohibited(text.chars().nth(next).unwrap()));
+                let bounds = TextItem::alpha_bounds(&item.full_buffer, 766, 200).unwrap();
+                if let Some(dir) = std::env::var_os("SAKURA_OPTION_PREVIEW") {
+                    image::save_buffer(Path::new(&dir).join(format!("sample-{run}-{index}.png")),
+                        &item.full_buffer, 766, 200, image::ColorType::Rgba8).unwrap();
+                }
+                assert!(bounds.y >= 26 && bounds.bottom() <= 172, "{bounds:?}");
+                item.speed = 0;
+                item.rasterize_full(&fonts, &gaiji).unwrap();
+                assert_eq!(item.surface_height_px, bounds.h as u32);
+                assert_eq!((item.text_size1, item.main_gap_x), (33, -5));
+            }
+        }
+    }
 
     #[test]
     fn hidpi_scale_is_capped_for_large_text_buffs() {

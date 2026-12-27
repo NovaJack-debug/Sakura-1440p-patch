@@ -2,6 +2,8 @@
 mod gpu_mask_wipe;
 #[path = "portrait_view.rs"]
 mod portrait_view;
+#[path = "sakura_petals.rs"]
+mod sakura_petals;
 #[cfg(windows)]
 #[path = "sakura_options.rs"]
 mod sakura_options;
@@ -898,6 +900,8 @@ impl GpuPrimRenderer {
                             let tile_w_cfg = (sm.flake_w - 1) as f32;
                             let tile_h_cfg = (sm.flake_h - 1) as f32;
                             let count = sm.flake_count.max(0).min(1024) as usize;
+                            let strip = graphs.get(base_tex as usize)
+                                .and_then(|g| sakura_petals::Strip::identify(g, sm));
                             let mut pushed_debug_tile = false;
                             for j in 0..count {
                                 let idx = sm.flake_ptrs[j];
@@ -915,7 +919,7 @@ impl GpuPrimRenderer {
                                 let alpha = (alpha_u8.clamp(0.0, 255.0) / 255.0) * draw_alpha;
                                 let color = vec4(1.0, 1.0, 1.0, alpha);
                                 let vi = (flake.variant_idx % vcnt) as i32;
-                                let graph_i32 = base_tex + vi;
+                                let graph_i32 = if strip.is_some() { base_tex } else { base_tex + vi };
                                 if graph_i32 < 0 {
                                     continue;
                                 }
@@ -943,21 +947,25 @@ impl GpuPrimRenderer {
                                     } else {
                                         1.0
                                     };
-                                    let tile_w = tile_w_cfg.min(tw as f32 - 1.0).max(0.0);
-                                    let tile_h = tile_h_cfg.min(th as f32 - 1.0).max(0.0);
-                                    let w = tile_w * scale;
-                                    let h = tile_h * scale;
+                                    let (origin, size, uv0, uv1) = if let Some(strip) = &strip {
+                                        strip.tile(vi)
+                                    } else {
+                                        let tile_w = tile_w_cfg.min(tw as f32 - 1.0).max(0.0);
+                                        let tile_h = tile_h_cfg.min(th as f32 - 1.0).max(0.0);
+                                        let size = vec2(tile_w, tile_h);
+                                        (size * -0.5, size, Vec2::ZERO, size / vec2(tw as f32, th as f32))
+                                    };
                                     let flake_model = Mat4::from_translation(vec3(
-                                        parent_x + draw_x + flake.x - w * 0.5,
-                                        parent_y + draw_y + flake.y - h * 0.5,
+                                        parent_x + draw_x + flake.x + origin.x * scale,
+                                        parent_y + draw_y + flake.y + origin.y * scale,
                                         0.0,
                                     ));
                                     self.emit_sprite_vertices(
                                         flake_model,
-                                        w,
-                                        h,
-                                        vec2(0.0, 0.0),
-                                        vec2(tile_w / tw as f32, tile_h / th as f32),
+                                        size.x * scale,
+                                        size.y * scale,
+                                        uv0,
+                                        uv1,
                                         color,
                                         DrawTextureKey::Graph(graph_id),
                                         draw_prim.get_blend(),

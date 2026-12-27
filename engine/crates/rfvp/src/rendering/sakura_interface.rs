@@ -785,6 +785,7 @@ fn atlas(options: &Options, open: bool) -> Option<DynamicImage> {
         image::imageops::FilterType::Nearest,
     );
     image::imageops::replace(&mut img, &bg, 0, 0);
+    fixed::options(options.tab.page.as_ref()?, &mut img, false);
     for y in ROWS {
         for col in 0..4 {
             symbols::blossom(&mut img, (column(col) + 10) as u32, y as u32);
@@ -1041,7 +1042,12 @@ fn atlas(options: &Options, open: bool) -> Option<DynamicImage> {
     // Pack the reset dialog once with the page. Animation and hover only
     // change vertices, so no texture is rebuilt for individual frames.
     let mut panel = if let Some(bg) = &options.tab.panel {
-        image::imageops::resize(bg, 840, 244, image::imageops::FilterType::Nearest)
+        let panel = fixed::panel(bg);
+        if panel.dimensions() == (840, 244) {
+            panel
+        } else {
+            image::imageops::resize(&panel, 840, 244, image::imageops::FilterType::CatmullRom)
+        }
     } else {
         RgbaImage::from_pixel(840, 244, Rgba([41, 24, 16, 220]))
     };

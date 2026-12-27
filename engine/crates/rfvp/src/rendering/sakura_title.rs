@@ -394,6 +394,7 @@ fn file_heading(
     let mut base = src.clone();
     clear_margin(&mut base, 224, end);
     let mut out = imageops::resize(&base, 2560, 1440, imageops::FilterType::Nearest);
+    fixed::file_page(src, &mut out, save);
     let mut strip = RgbaImage::new(480, 68);
     Label::new(text, 0, 17, 240, 26, WHITE, false)
         .within_height(34)
@@ -673,7 +674,18 @@ mod tests {
                     sums[i] = sum;
                     if i < 2 {
                         for (x, y, p) in src.enumerate_pixels() {
-                            if x == 10 || x >= 45 || !(224..468).contains(&y) {
+                            let footer = i == 0
+                                && (586..705).contains(&y)
+                                && ((166..365).contains(&x) || (697..900).contains(&x));
+                            let edit = (63..80).contains(&y) && (69..172).contains(&x)
+                                || (19..39).contains(&y) && (68..193).contains(&x);
+                            let slots = (75..535).contains(&y)
+                                && ((193..365).contains(&x) || (728..900).contains(&x));
+                            if !footer
+                                && !edit
+                                && !slots
+                                && (x == 10 || x >= 47 || !(10..468).contains(&y))
+                            {
                                 assert_eq!(*p, out[(2 * x, 2 * y)]);
                             }
                         }

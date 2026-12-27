@@ -25,7 +25,7 @@ pub(super) const HEADER: [(u32, u32, u32, u32, Icon); 6] = [
     (450, 40, 150, 64, Exit),
 ];
 
-fn ellipse(x: f32, y: f32, w: f32, h: f32) -> bool {
+pub(super) fn ellipse(x: f32, y: f32, w: f32, h: f32) -> bool {
     (x / w).powi(2) + (y / h).powi(2) <= 1.
 }
 
@@ -39,7 +39,7 @@ fn gear(x: f32, y: f32, r: f32) -> bool {
     d < (0.79 * r).powi(2) || x.min(y) < 0.19 * r || (x - y).abs() < 0.27 * r
 }
 
-fn line(x: f32, y: f32, a: (f32, f32), b: (f32, f32), radius: f32) -> bool {
+pub(super) fn line(x: f32, y: f32, a: (f32, f32), b: (f32, f32), radius: f32) -> bool {
     let (u, v) = (b.0 - a.0, b.1 - a.1);
     let (x, y) = (x - a.0, y - a.1);
     let t = ((x * u + y * v) / (u * u + v * v)).clamp(0., 1.);
@@ -47,7 +47,7 @@ fn line(x: f32, y: f32, a: (f32, f32), b: (f32, f32), radius: f32) -> bool {
 }
 
 impl Icon {
-    fn contains(self, x: f32, y: f32) -> bool {
+    pub(super) fn contains(self, x: f32, y: f32) -> bool {
         match self {
             System => gear(x - 28.4, y - 11.5, 5.45) || gear(x - 37.55, y - 7.7, 4.72),
             Message => {
@@ -91,7 +91,7 @@ impl Icon {
 }
 
 // Four by four coverage per output pixel in the original coordinate system.
-fn coverage(i: u32, j: u32, contains: impl Fn(f32, f32) -> bool) -> u8 {
+pub(super) fn coverage(i: u32, j: u32, contains: impl Fn(f32, f32) -> bool) -> u8 {
     let mut covered = 0u32;
     for sy in 0..4 {
         for sx in 0..4 {
