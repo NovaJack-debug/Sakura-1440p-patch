@@ -6,6 +6,8 @@
 
 ## 1.30 界面、回跳和脚本兼容
 
+- **设置页细节**　[帮助说明](../engine/crates/rfvp/src/rendering/sakura_option_help.rs)先校验图像，再根据设置页语言判断共用日文素材的说明文字。保留 HELP 标识和两种 FVP 缩放选项。刻度与单位位于设置页背景，喇叭、静音标记和数字位于按钮图集。每个数字的脚本取样范围为 11 × 15。[确认框](../engine/crates/rfvp/src/rendering/sakura_dialog.rs)保留两侧渐隐，底板中央不透明，动画仍由原来的脚本或界面设置页控制。
+- **旋转樱花**　使用主菜单文件名的帧号或鉴赏图集的行号重绘 15 帧。花心相对下划线定位，先清除整段旋转区域和线下残影，再绘制本帧。测试会检查连续帧、下划线及小字位置。
 - **标题与图标**　开启英文艺术字时，[标题渲染](../engine/crates/rfvp/src/rendering/sakura_lettering.rs)根据每帧字形的位置和大小，用引擎自带的 MS PMincho 在 1440p 重绘英文，保留原图的光晕、樱花和下划线。字形分割失败时沿用原图中的英文。启用缺字回退时，标题下方的小字优先使用能覆盖整行的字体。[设置图标](../engine/crates/rfvp/src/rendering/sakura_symbols.rs)在上传图集时重绘，原脚本的按钮坐标和命中判定保持不变。
 - **界面**　[界面设置](../engine/crates/rfvp/src/rendering/sakura_interface.rs)写入各版本数据目录的 `interface.txt`。界面字体和字号可分别跟随正文。独立字号为 70%～150%，每次调整 5%。[存读档和鉴赏](../engine/crates/rfvp/src/rendering/sakura_menus.rs)按图集名称、尺寸和像素校验值识别，重画上传副本中的操作文字。未识别的替换图保留原样。存档内容、数字图块、曲名、缩略图、锁定项和 Esc 菜单不变。
 - **窗口**　[窗口适配](../engine/crates/rfvp/src/window_fit.rs)按显示器工作区、标题栏和边框计算窗口大小。F6 退出全屏或最大化，按 1280×720 的上限等比复位并居中。F11 保留原窗口位置和大小。黑边不接收点击或滚轮，跨到黑边松开鼠标会解除按下状态。

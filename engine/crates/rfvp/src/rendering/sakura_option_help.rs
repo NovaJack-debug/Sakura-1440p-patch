@@ -1,6 +1,6 @@
 //! OPTION's transparent HELP sprites. The title and each option/explanation
 //! pair have separate bounds so fonts with different advances stay aligned.
-use super::{Label, WHITE};
+use super::{Label, Language, WHITE};
 
 const JP: &[(&str,u32,&str)] = &[
 ("opt_001",0x77a51363,"画面モード|ウィンドウ：画面モードをウィンドウに変更します。|フルスクリーン：画面モードをフルスクリーンに変更します。非アクティブ時に解除します。|固定スクリーン：画面モードをフルスクリーン（固定）に変更します。|：非アクティブ時に画面モードを変更せず、フルスクリーンを維持します。"),
@@ -76,11 +76,33 @@ const CN: &[(&str,u32,&str)] = &[
 ("opt_011",0x2e039734,"FVP视角特效|全部：对所有事件执行FVP放大、缩小特效。|仅普通事件：仅对普通事件执行FVP放大、缩小特效。|仅H事件：仅对H事件执行FVP放大、缩小特效。|无：不执行FVP放大、缩小特效。"),
 ];
 
-pub(super) fn layout(name: &str, crc: u32, w: u32, h: u32, items: &mut Vec<Label>) -> Option<()> {
-    let (_, _, text) = JP
-        .iter()
-        .chain(CN)
-        .find(|(id, sum, _)| *id == name && *sum == crc)?;
+// Meng reuses Japanese help sprites. Validate the sprite, but choose the
+// language from the settings sheet. Both 011 variants share a filename.
+fn message(name: &str, crc: u32, lang: Option<Language>) -> Option<&'static str> {
+    let known = |&&(id, sum, _): &&(&str, u32, &str)| id == name && sum == crc;
+    if let Some((_, _, text)) = CN.iter().find(known) {
+        return Some(text);
+    }
+    let (_, _, original) = JP.iter().find(known)?;
+    match lang {
+        Some(Language::Japanese) | None => Some(original),
+        _ => CN
+            .iter()
+            .rev()
+            .find(|(id, _, _)| *id == name)
+            .map(|entry| entry.2),
+    }
+}
+
+pub(super) fn layout(
+    name: &str,
+    crc: u32,
+    w: u32,
+    h: u32,
+    lang: Option<Language>,
+    items: &mut Vec<Label>,
+) -> Option<()> {
+    let text = message(name, crc, lang)?;
     let n = text.split('|').count() as i32;
     let width = w as i32;
     let height = h as i32;
@@ -119,4 +141,28 @@ pub(super) fn layout(name: &str, crc: u32, w: u32, h: u32, items: &mut Vec<Label
         }
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn help_uses_the_settings_language_even_for_shared_sprites() {
+        for &(name, crc, jp) in JP {
+            assert_eq!(message(name, crc, Some(Language::Japanese)), Some(jp));
+            for lang in [Language::Meng, Language::Steam, Language::Official] {
+                let cn = message(name, crc, Some(lang)).unwrap();
+                assert_ne!(cn, jp);
+                assert_eq!(cn.split('|').count(), jp.split('|').count(), "{name}");
+            }
+        }
+        assert!(!message("opt_011", 0xe0cc6274, Some(Language::Steam))
+            .unwrap()
+            .contains("仅H"));
+        assert!(message("opt_011", 0x08ba0f52, Some(Language::Meng))
+            .unwrap()
+            .contains("仅H"));
+        assert!(message("opt_001", 0, Some(Language::Meng)).is_none());
+    }
 }

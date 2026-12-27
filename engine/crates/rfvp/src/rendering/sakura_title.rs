@@ -9,7 +9,7 @@ mod lettering;
 const KEYS: [&str; 5] = ["start", "continue", "album", "option", "end"];
 const CN: [&str; 5] = ["开始游戏", "继续游戏", "鉴赏模式", "游戏设置", "退出"];
 
-fn main_id(name: &str) -> Option<(usize, bool)> {
+fn main_id(name: &str) -> Option<(usize, u8)> {
     if !name.get(..6)?.eq_ignore_ascii_case("title_") {
         return None;
     }
@@ -21,12 +21,12 @@ fn main_id(name: &str) -> Option<(usize, bool)> {
     }
     Some((
         KEYS.iter().position(|s| s.eq_ignore_ascii_case(base))?,
-        !frame.is_empty(),
+        frame.parse().unwrap_or(0),
     ))
 }
 
 fn main_button(
-    (index, hot): (usize, bool),
+    (index, frame): (usize, u8),
     src: &RgbaImage,
     lang: Language,
     fonts: &FontFallbackSet,
@@ -36,6 +36,12 @@ fn main_button(
     // in hover frames, rows from the horizontal rule to the bottom edge.
     // The blossom rotates, changing the top crop by up to two native rows.
     let steam = lang == Language::Steam;
+    let hot = frame != 0;
+    let cx = if steam {
+        [85, 92, 88, 84, 91][index]
+    } else {
+        [88, 94, 91, 86, 93][index]
+    };
     let (width, height, hover_w, hover_h, inset, below) = if steam {
         [
             (204, 56, 337, 60, 95, 22),
@@ -73,14 +79,7 @@ fn main_button(
         // label doesn't move as the top and left crop change on hover.
         let mut out = RgbaImage::new(w * 2, h * 2);
         if hot {
-            let end = if steam {
-                [100, 106, 101, 97, 104][index]
-            } else {
-                [103, 109, 105, 101, 108][index]
-            };
-            let flower = imageops::crop_imm(src, end - 32, 0, 32, rule);
-            let piece = imageops::resize(&*flower, 64, rule * 2, imageops::FilterType::Nearest);
-            imageops::replace(&mut out, &piece, i64::from((end - 32) * 2), 0);
+            symbols::hover(&mut out, cx, rule, frame, false, steam);
         }
         let text = if jp {
             ["はじめから", "続きから", "鑑賞", "環境設定", "終了"][index]
@@ -124,6 +123,9 @@ fn main_button(
         hot.then_some(w - 12),
     );
     let mut out = imageops::resize(&clean, w * 2, h * 2, imageops::FilterType::Nearest);
+    if hot {
+        symbols::hover(&mut out, cx, rule, frame, true, steam);
+    }
     lettering::main(&mut out, src, index, left..left + width, rule, steam);
     // Extra tracking follows the widely spaced original subtitle, in 2x pixels.
     let gap = if jp {
@@ -309,9 +311,6 @@ fn gallery(
                     row + 57,
                     (frame > 0).then_some(sample),
                 );
-            } else if frame > 0 {
-                let flower = imageops::crop_imm(src, x - 32, row, 32, rule);
-                imageops::replace(&mut base, &*flower, i64::from(x - 32), i64::from(row));
             }
         }
         labels.push((x, pair));
@@ -328,6 +327,17 @@ fn gallery(
             lettering::album(&mut out, src, index, x..x + spans[index].1, rule, steam);
         }
         for frame in 0..16 {
+            if frame > 0 {
+                let cx = [84, 349, 733, 53, 415, 868][first + offset];
+                symbols::hover(
+                    &mut out,
+                    cx,
+                    frame * 57 + rule,
+                    frame as u8,
+                    style.keep_art,
+                    steam,
+                );
+            }
             let y = frame * 57 + if style.keep_art { rule + 1 } else { 0 };
             imageops::overlay(
                 &mut out,
@@ -394,7 +404,7 @@ fn file_heading(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
-    Main(usize, bool),
+    Main(usize, u8),
     Gallery(bool),
     File(bool),
 }
@@ -402,8 +412,8 @@ pub(super) enum Page {
 impl Page {
     pub(super) fn identify(path: &str) -> Option<Self> {
         let name = path.rsplit(['/', '\\']).next()?;
-        if let Some((id, hot)) = main_id(name) {
-            Some(Self::Main(id, hot))
+        if let Some((id, frame)) = main_id(name) {
+            Some(Self::Main(id, frame))
         } else if name.eq_ignore_ascii_case("a_top_p1") {
             Some(Self::Gallery(false))
         } else if name.eq_ignore_ascii_case("a_top_p2") {
@@ -425,7 +435,7 @@ impl Page {
         style: Settings,
     ) -> Option<RgbaImage> {
         match self {
-            Self::Main(id, hot) => main_button((id, hot), src, lang, fonts, style),
+            Self::Main(id, frame) => main_button((id, frame), src, lang, fonts, style),
             Self::Gallery(second) => gallery(src, second, lang, fonts, style),
             Self::File(save) => file_heading(src, save, lang, fonts, style),
         }
@@ -511,12 +521,19 @@ mod tests {
                     let out = id.render(src, lang, &fonts[0], style).unwrap();
                     assert_eq!(out.dimensions(), (2 * src.width(), 2 * src.height()));
                     assert_native_edges(&out, 0..src.width(), 0..rule, &name);
-                    // Preserve the animated blossom and the underline.
+                    // Keep the rule intact and all rotating petals above it.
                     if n > 0 {
                         for (i, j, p) in src.enumerate_pixels() {
-                            if j == rule || (2 * (x + i + 2) < heading_start && j < rule) {
+                            if j == rule {
                                 assert_eq!(out[(2 * i, 2 * j)], *p, "{name}");
                             }
+                        }
+                        assert_native_edges(&out, 65..98, rule - 29..rule, &name);
+                        for j in 2 * rule + 2..2 * rule + 16 {
+                            assert!(
+                                (145..196).all(|i| out[(i, j)][3] < 170 || out[(i, j)][1] < 160),
+                                "{name}"
+                            );
                         }
                     }
                     // Compare full-coverage strokes, ignoring the moving

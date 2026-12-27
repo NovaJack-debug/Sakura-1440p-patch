@@ -243,6 +243,12 @@ pub(super) fn clean_panel(src: &RgbaImage, remove_box: bool) -> Option<(RgbaImag
         }
     }
 
+    // The native 70% backing lets white controls underneath compete with
+    // the dialog. Keep the feathered ends and blossom, but make the body
+    // opaque. The VM still animates the whole panel's opacity.
+    for p in base.pixels_mut() {
+        p[3] = ((u16::from(p[3]) * 255 + 89) / 179).min(255) as u8;
+    }
     Some((base, y))
 }
 
@@ -352,6 +358,9 @@ mod tests {
                 let mut count = 0;
                 let mut answer_rows = [None, None];
                 for path in entries {
+                    if path.extension().and_then(|s| s.to_str()) != Some("art") {
+                        continue;
+                    }
                     let key = path.file_stem().unwrap().to_str().unwrap();
                     let Some(sprite) = Sprite::identify(key) else {
                         continue;
@@ -391,9 +400,12 @@ mod tests {
                                 }
                             }
                             Sprite::Panel => {
+                                assert_eq!(out[(420, 80)][3], 255);
                                 for (x, y, p) in src.enumerate_pixels() {
                                     if x < 124 || y < 94 || y > 115 {
-                                        assert_eq!(out[(x * 2, y * 2)], *p);
+                                        let actual = out[(x * 2, y * 2)];
+                                        assert_eq!(&actual.0[..3], &p.0[..3]);
+                                        assert!(actual[3] >= p[3]);
                                     }
                                 }
                             }

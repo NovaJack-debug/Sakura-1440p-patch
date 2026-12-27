@@ -993,7 +993,7 @@ fn atlas(options: &Options, open: bool) -> Option<DynamicImage> {
     if let Some(art) = options
         .title
         .as_ref()
-        .and_then(|src| title::Page::Main(1, false).render(src, lang, faces, s))
+        .and_then(|src| title::Page::Main(1, 0).render(src, lang, faces, s))
     {
         image::imageops::overlay(
             &mut img,
@@ -1598,7 +1598,7 @@ mod tests {
     fn titles_match_only_known_frames() {
         assert_eq!(
             title::Page::identify("graph\\TITLE_OPTION15"),
-            Some(title::Page::Main(3, true))
+            Some(title::Page::Main(3, 15))
         );
         for path in [
             "graph/title_logo1",

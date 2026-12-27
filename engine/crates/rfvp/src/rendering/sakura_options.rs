@@ -150,6 +150,7 @@ impl Options {
         let src = src.as_rgba8()?;
         let crc = checksum(src);
         let mut items = Vec::new();
+        let mut meters = Vec::new();
         let mut subtitle = None;
         let base = match src.dimensions() {
             (1280, 720) if name.starts_with("opt_sheet") => {
@@ -157,6 +158,7 @@ impl Options {
                 let lang = labels::sheet(page, crc)?;
                 let mut img = src.clone();
                 let markers = sheet(&mut img, self.background.as_ref(), page, lang, &mut items);
+                meter_labels(&mut img, self.background.as_ref(), page, &mut meters);
                 subtitle = Some((lang, markers));
                 img
             }
@@ -173,7 +175,7 @@ impl Options {
                 img
             }
             (w, h) => {
-                help::layout(&name, crc, w, h, &mut items)?;
+                help::layout(&name, crc, w, h, self.lang, &mut items)?;
                 RgbaImage::new(w, h)
             }
         };
@@ -187,6 +189,33 @@ impl Options {
         );
         if name == "opt_parts" {
             symbols::paint_header(&mut out, false);
+            symbols::speakers(&mut out);
+            // The VM assembles every percentage and speed from ten
+            // individual 11x15 digit sprites. Never cross a cell boundary.
+            for y in 1128..1158 {
+                for x in 994..1214 {
+                    out[(x, y)] = Rgba([0; 4]);
+                }
+            }
+            for (i, digit) in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+                .into_iter()
+                .enumerate()
+            {
+                meters.push(
+                    Label::new(digit, 497 + i as i32 * 11, 571, 11, 12, WHITE, true)
+                        .within_height(12),
+                );
+            }
+        }
+        // Keep the scale markings legible and the same height as the
+        // numeric strip, even for oversized or condensed interface fonts.
+        let meter_style = Settings {
+            percent: 100,
+            fit: true,
+            ..self.applied
+        };
+        for meter in meters {
+            meter.paint(fonts, &mut out, meter_style);
         }
         for item in items {
             item.paint(fonts, &mut out, self.applied);
@@ -480,6 +509,56 @@ fn sheet(
     markers
 }
 
+// The tiny legends and units live on the static sheets, separate from the
+// moving bars, speaker states and digit strip. y is the last tick row.
+fn meter_labels(img: &mut RgbaImage, bg: Option<&RgbaImage>, page: usize, items: &mut Vec<Label>) {
+    let mut row = |x: u32, y: u32, speed: bool| {
+        let donor = if y < 445 { bg } else { None };
+        let (low, high) = if speed {
+            ("SLOW", "FAST")
+        } else {
+            ("MUTE", "MAX")
+        };
+        for (text, offset) in [(low, 0), (high, 309)] {
+            let left = x + offset;
+            clear(img, donor, left - 1, y + 7, 34, 5);
+            items.push(
+                Label::new(text, left as i32, y as i32 + 7, 31, 8, WHITE, true).within_height(9),
+            );
+        }
+        let (text, left, width, h) = if speed {
+            ("spd", x + 360, 29, 9)
+        } else {
+            ("%", x + 373, 16, 7)
+        };
+        clear(img, donor, left, y - 5, width, h);
+        items.push(
+            Label::new(
+                text,
+                left as i32,
+                y as i32 - 5,
+                width as i32,
+                12,
+                WHITE,
+                true,
+            )
+            .within_height(13),
+        );
+    };
+    match page {
+        2 => {
+            for i in 0..6 {
+                row(76, 164 + 75 * i, false);
+                if i < 3 {
+                    row(471, 164 + 75 * i, true);
+                }
+            }
+        }
+        3 => row(866, 529, false),
+        _ => {}
+    }
+}
+
 fn buttons(img: &mut RgbaImage, lang: Language, items: &mut Vec<Label>) {
     // Rows of three states: inactive, hover, selected. Labels share the
     // sheet with glyphs, icons, meter bars and the font picker frame.
@@ -635,6 +714,25 @@ fn captions(
 mod tests {
     use super::*;
     use crate::subsystem::resources::text_manager::FONTFACE_MS_MINCHO;
+
+    #[test]
+    fn meter_labels_stay_clear_of_ticks_and_neighbors() {
+        for (page, count) in [(1, 0), (2, 27), (3, 3)] {
+            let mut sheet = RgbaImage::from_pixel(1280, 720, WHITE);
+            let bg = RgbaImage::new(1280, 720);
+            let mut items = vec![];
+            meter_labels(&mut sheet, Some(&bg), page, &mut items);
+            assert_eq!(items.len(), count);
+            for item in &items {
+                assert!(item.x >= 0 && item.x + item.width <= 1280);
+            }
+            for i in 0..6 {
+                for x in 76..415 {
+                    assert_eq!(sheet[(x, 164 + 75 * i)], WHITE);
+                }
+            }
+        }
+    }
 
     #[test]
     fn follows_selection_and_ignores_unrecognized_art() {
@@ -886,6 +984,10 @@ mod tests {
                 };
                 let donor = dir.path().join("opt_sheet3.nvsg");
                 opt.background = donor.exists().then(|| read(&donor).into_rgba8());
+                opt.lang = opt
+                    .background
+                    .as_ref()
+                    .and_then(|img| labels::sheet(3, checksum(img)));
                 for entry in std::fs::read_dir(dir.path()).unwrap().flatten() {
                     let path = entry.path();
                     if path.extension().and_then(|e| e.to_str()) != Some("nvsg") {

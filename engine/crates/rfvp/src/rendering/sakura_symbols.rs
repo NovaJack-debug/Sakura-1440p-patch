@@ -103,8 +103,7 @@ fn coverage(i: u32, j: u32, contains: impl Fn(f32, f32) -> bool) -> u8 {
     ((covered * 255 + 8) / 16) as u8
 }
 
-// Five petals around each option heading. Keep the paper's alpha intact.
-pub(super) fn blossom(out: &mut RgbaImage, cx: u32, cy: u32) {
+fn petals(x: f32, y: f32) -> bool {
     const AXES: [(f32, f32); 5] = [
         (0., -1.),
         (0.9511, -0.309),
@@ -112,20 +111,80 @@ pub(super) fn blossom(out: &mut RgbaImage, cx: u32, cy: u32) {
         (0.5878, 0.809),
         (-0.5878, 0.809),
     ];
+    AXES.iter().any(|&(u, v)| {
+        let along = x * u + y * v;
+        let across = x * v - y * u;
+        ellipse(along - 3.4, across, 4.1, 2.25) && along < 6.2 + 1.6 * across.abs()
+    })
+}
+
+// Five petals around each option heading. Keep the paper's alpha intact.
+pub(super) fn blossom(out: &mut RgbaImage, cx: u32, cy: u32) {
     for j in 0..32 {
         for i in 0..32 {
-            let a = coverage(i, j, |x, y| {
-                let (x, y) = (x - 8., y - 8.5);
-                AXES.iter().any(|&(u, v)| {
-                    let along = x * u + y * v;
-                    let across = x * v - y * u;
-                    ellipse(along - 3.4, across, 4.1, 2.25) && along < 6.2 + 1.6 * across.abs()
-                })
-            }) as u16;
+            let a = coverage(i, j, |x, y| petals(x - 8., y - 8.5)) as u16;
             let p = &mut out[(cx * 2 + i - 16, cy * 2 + j - 16)];
             for c in 0..3 {
                 p[c] += ((a * (255 - p[c] as u16) + 127) / 255) as u8;
             }
+        }
+    }
+}
+
+// The native hover sequence rotates a five-petal flower by one petal.
+// Rebuild the whole cell from a clean column, including the rows under the
+// rule: a rotating tip there would otherwise be copied into the caption glow.
+pub(super) fn hover(out: &mut RgbaImage, cx: u32, rule: u32, frame: u8, art: bool, steam: bool) {
+    let angle = std::f32::consts::TAU * f32::from(frame - 1) / 75.;
+    let (sin, cos) = angle.sin_cos();
+    let top = 2 * (rule - 30);
+    let left = 2 * (cx - 16);
+    for j in 0..80 {
+        if art && (60..62).contains(&j) {
+            continue;
+        }
+        let background = if art {
+            out[(left - 18, top + j)]
+        } else {
+            image::Rgba([0; 4])
+        };
+        for i in 0..60 {
+            let (x, y) = (i as f32 * 0.5 - 15.75, j as f32 * 0.5 - 15.75);
+            let mut pixel = background;
+            // Only sample outside the complete sweep of the old petals.
+            // The right guard column is between the blossom and first letter.
+            let edge = i.min(59 - i).min(j);
+            if art && j < 60 && edge < 12 {
+                let source = if j == edge {
+                    out[(left + i, top - 1)]
+                } else if i < 30 {
+                    out[(left - 1, top + j)]
+                } else {
+                    out[(left + 59, top + j)]
+                };
+                let t = edge as f32 / 12.;
+                pixel = image::Rgba(std::array::from_fn(|k| {
+                    (source[k] as f32 * (1. - t) + background[k] as f32 * t).round() as u8
+                }));
+            }
+            let d = (x * x + y * y).sqrt();
+            if j < 60 && d < 16. {
+                let mut glow = if steam {
+                    image::Rgba([195, 68, 156, 0])
+                } else {
+                    image::Rgba([253, 111, 202, 0])
+                };
+                let fade = if art { (edge as f32 / 6.).min(1.) } else { 1. };
+                glow[3] = (155. * ((16. - d) / 7.).clamp(0., 1.) * fade) as u8;
+                pixel.blend(&glow);
+                let mut white = WHITE;
+                white[3] = coverage(i, j, |u, v| {
+                    let (u, v) = ((u - 16.) * 0.62, (v - 16.) * 0.62);
+                    petals(u * cos + v * sin, v * cos - u * sin)
+                });
+                pixel.blend(&white);
+            }
+            out[(left + i, top + j)] = pixel;
         }
     }
 }
@@ -151,10 +210,79 @@ pub(super) fn paint_header(out: &mut RgbaImage, tabs_only: bool) {
     }
 }
 
+// Two 45x15 speaker buttons and a 30x15 muted indicator. Keep the
+// original background for every state, including the red disabled cell.
+pub(super) fn speakers(out: &mut RgbaImage) {
+    for (left, top, width, muted, color) in [
+        (407, 564, 45, false, WHITE),
+        (452, 564, 45, false, DARK),
+        (416, 594, 30, true, WHITE),
+    ] {
+        for j in 0..30 {
+            let y = top * 2 + j;
+            let background = out[(left * 2 + 6, y)];
+            for i in 0..36 {
+                let mut ink = color;
+                ink[3] = coverage(i, j, |x, y| {
+                    let x = x - 9.;
+                    let y = y - 7.5;
+                    if (-8. ..-0.45).contains(&x) && y.abs() < (x + 8.) * 0.84 {
+                        return true;
+                    }
+                    if muted {
+                        line(x, y, (1.5, -3.4), (7.6, 3.4), 0.87)
+                            || line(x, y, (1.5, 3.4), (7.6, -3.4), 0.87)
+                    } else {
+                        let d = x.hypot(y);
+                        x > 0.65 && [1.7, 4.15, 6.65].iter().any(|r| (d - r).abs() < 0.59)
+                    }
+                });
+                let mut pixel = background;
+                pixel.blend(&ink);
+                out[(left * 2 + width - 18 + i, y)] = pixel;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use image::Rgba;
+
+    #[test]
+    fn hover_replaces_every_previous_angle_and_preserves_the_rule() {
+        let mut clean = RgbaImage::new(200, 110);
+        for x in 0..200 {
+            clean[(x, 70)] = WHITE;
+            clean[(x, 71)] = WHITE;
+        }
+        let mut previous = clean.clone();
+        for frame in 1..=15 {
+            let mut current = clean.clone();
+            hover(&mut current, 50, 35, frame, true, false);
+            assert_ne!(current, previous);
+            hover(&mut previous, 50, 35, frame, true, false);
+            assert_eq!(current, previous);
+            for x in 0..200 {
+                assert_eq!(current[(x, 70)], WHITE);
+                assert_eq!(current[(x, 71)], WHITE);
+                assert_eq!(current[(x, 72)][3], 0);
+            }
+        }
+    }
+
+    #[test]
+    fn speaker_cells_keep_their_own_background() {
+        let paper = Rgba([47, 32, 26, 125]);
+        let mut page = RgbaImage::from_pixel(1000, 1220, paper);
+        speakers(&mut page);
+        for (x, y, color) in [(859, 1143, WHITE), (949, 1143, DARK), (862, 1203, WHITE)] {
+            assert_eq!(page[(x - 6, y)], color);
+            assert_eq!(page[(x - 19, y)], paper);
+            assert_eq!(page[(x + 19, y)], paper);
+        }
+    }
 
     #[test]
     fn blossom_preserves_paper_alpha_and_neighboring_text() {
