@@ -26,6 +26,8 @@ mod cloud;
 mod compat;
 #[path = "sakura_jump_delta.rs"]
 mod jump_delta;
+#[path = "sakura_op_pack.rs"]
+mod op_pack;
 #[path = "sakura_startup.rs"]
 pub(crate) mod startup;
 
@@ -296,6 +298,9 @@ impl SakuraPatch {
                 startup::writable(&self.root.join("save"))
                     .context("E403 无法写入 Steam 云存档目录")?;
             }
+        }
+        if let Some(dir) = self.data.parent() {
+            op_pack::prepare(dir, &self.root, self.edition == Edition::Steam, check);
         }
         startup::note(&format!(
             "resources ok packs={} storage={}",

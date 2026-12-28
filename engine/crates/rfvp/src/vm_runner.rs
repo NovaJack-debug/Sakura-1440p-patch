@@ -196,7 +196,16 @@ impl VmRunner {
                                     }
                                 }
                             }
-                            if let Err(e) = s.apply(game, &mut self.tm) {
+                            #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+                            let applied = if game.save_manager.sakura_text_jump && parser.sakura.rewind.is_some() {
+                                let dir = game.save_manager.history_dir.clone();
+                                self.rewind.load_with_scene(dir.as_deref(), slot, &bytes, || s.apply(game, &mut self.tm))
+                            } else {
+                                s.apply(game, &mut self.tm)
+                            };
+                            #[cfg(not(all(windows, not(feature = "no_std"), feature = "gpu-render")))]
+                            let applied = s.apply(game, &mut self.tm);
+                            if let Err(e) = applied {
                                 log::error!("load: apply SaveStateSnapshotV1 failed: {:#}", e);
                             } else {
                                 #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
@@ -212,15 +221,9 @@ impl VmRunner {
                                         self.waiting_for_jump_input = true;
                                     }
                                     game.history_manager = Default::default();
-                                    self.rewind = if parser.sakura.rewind.is_some() {
-                                        sakura_rewind::History::for_slot(game.save_manager.history_dir.as_deref(), slot, &bytes)
-                                            .unwrap_or_else(|err| {
-                                                log::warn!("slot {slot}: invalid rewind history: {err}");
-                                                Default::default()
-                                            })
-                                    } else {
-                                        Default::default()
-                                    };
+                                    if parser.sakura.rewind.is_none() {
+                                        self.rewind = Default::default();
+                                    }
                                     game.save_manager.prepared_rewind = self.rewind.clone();
                                     self.rewind.refresh_menu(game);
                                     match crate::subsystem::save_state::read_sakura_state(&bytes) {

@@ -634,6 +634,19 @@ impl MotionManager {
         Ok(())
     }
 
+    // The font dropdown's spare UP/DOWN cells overlap the settings to its
+    // right. Match the two states on the atlas, not reusable script IDs.
+    // Both rendering and PrimHit (even with "ignore visibility") skip them.
+    pub(crate) fn is_font_step_button(sprite: &Prim, texture: &GraphBuff) -> bool {
+        matches!(sprite.get_u(), 307 | 337)
+            && matches!(sprite.get_v(), 564 | 594)
+            && (sprite.get_w(), sprite.get_h()) == (30, 30)
+            && sprite.get_attr() & 1 != 0
+            && (texture.get_width(), texture.get_height()) == (1230, 744)
+            && texture.get_texture_path().rsplit(['/', '\\']).next()
+                .is_some_and(|key| key.eq_ignore_ascii_case("opt_parts"))
+    }
+
     fn prim_hit_priv(
         &self,
         prim: AtomicRefMut<'_, Prim>,
@@ -692,6 +705,9 @@ impl MotionManager {
             PrimType::PrimTypeSprt => {
                 let texture_id = sprite.get_texture_id();
                 let texture = self.get_texture(texture_id as u32);
+                if Self::is_font_step_button(&sprite, texture) {
+                    return false;
+                }
                 let total_x = x + texture.get_offset_x() as i32 + sprite.get_x() as i32;
                 let total_y = y + texture.get_offset_y() as i32 + sprite.get_y() as i32;
                 let mut u = 0i32;
@@ -1396,6 +1412,34 @@ impl MotionManager {
         }
     }
 
+    // Within one game session the VFS mounts and translation aliases are fixed.
+    // Keep only untouched source images at the same slot and generation. The
+    // renderer still invalidates font-dependent uploads before recovering any
+    // evicted CPU pixels. Never reuse text, embedded pixels or a toned image.
+    #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+    fn reusable_graphs(&self, saved: &[GraphBuffSnapshotV1]) -> [bool; 4096] {
+        let mut keep = [false; 4096];
+        // Legacy or repeated slots must be replayed in their original order.
+        if self.textures.len() != keep.len() || !saved.windows(2).all(|w| w[0].id < w[1].id) {
+            return keep;
+        }
+        for t in saved {
+            if t.id >= 4064 || !t.texture_ready || t.rgba.is_some() || t.texture_path.is_empty() {
+                continue;
+            }
+            let g = &self.textures[t.id as usize];
+            keep[t.id as usize] = g.texture_ready && (g.can_evict_cpu_pixels() || g.is_cpu_evicted())
+                && g.texture_path == t.texture_path
+                && g.load_kind == t.load_kind
+                && (g.r_value, g.g_value, g.b_value) == (100, 100, 100)
+                && (t.r_value, t.g_value, t.b_value) == (100, 100, 100)
+                && (g.width, g.height) == (t.width, t.height)
+                && (g.get_display_width(), g.get_display_height()) == (t.display_width, t.display_height)
+                && (g.offset_x, g.offset_y, g.u, g.v) == (t.offset_x, t.offset_y, t.u, t.v);
+        }
+        keep
+    }
+
     pub fn apply_snapshot_v1(
         &mut self,
         snap: &MotionManagerSnapshotV1,
@@ -1404,7 +1448,9 @@ impl MotionManager {
         self.color_manager = snap.color_manager.clone();
         self.prim_manager.apply_snapshot_v1(&snap.prim_manager);
 
-        // Reset textures, then apply snapshots.
+        // Retained graphs keep their GPU uploads and hit masks across loads.
+        #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+        let keep = self.reusable_graphs(&snap.textures);
         #[cfg(feature = "psx")]
         self.textures.clear();
         #[cfg(not(feature = "psx"))]
@@ -1412,13 +1458,21 @@ impl MotionManager {
             if self.textures.len() != 4096 {
                 self.textures = vec![GraphBuff::new(); 4096];
             }
-            for gb in &mut self.textures {
+            for (_id, gb) in self.textures.iter_mut().enumerate() {
+                #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+                if keep[_id] {
+                    continue;
+                }
                 gb.unload();
             }
         }
         for t in &snap.textures {
             let id = t.id as usize;
             if id < self.textures.len() {
+                #[cfg(all(windows, not(feature = "no_std"), feature = "gpu-render"))]
+                if keep[id] {
+                    continue;
+                }
                 self.textures[id].apply_snapshot_v1(t, vfs)?;
             }
         }
@@ -1470,4 +1524,49 @@ impl MotionManager {
 
         Ok(())
     }
+}
+
+#[cfg(all(test, windows, not(feature = "no_std"), feature = "gpu-render"))]
+#[test]
+fn snapshot_reuses_only_pristine_graphs() {
+    use std::io::Write;
+
+    // Synthetic 1x1 BGRA image. A second decode against the empty VFS would fail.
+    let mut header = b"hzc1\x04\0\0\0\x20\0\0\0NVSG\0\0\x01\0\x01\0\x01\0".to_vec();
+    header.resize(44, 0);
+    let mut encoder = flate2::write::ZlibEncoder::new(header, flate2::Compression::fast());
+    encoder.write_all(&[35, 70, 90, 255]).unwrap();
+    let bytes = encoder.finish().unwrap();
+    let path = "graph_bg/test";
+    let mut scene = MotionManager::new();
+    scene.load_graph(1, path, bytes.clone()).unwrap();
+    scene.load_graph(2, path, bytes.clone()).unwrap();
+    let snap = scene.capture_snapshot_v1();
+    let generation = scene.textures[1].get_generation();
+    scene.textures[2].evict_cpu_pixels();
+    scene.load_graph(3, path, bytes.clone()).unwrap();
+    let mut vfs = Vfs::default();
+    scene.apply_snapshot_v1(&snap, &vfs).unwrap();
+    assert_eq!(scene.textures[1].get_generation(), generation);
+    assert!(scene.textures[2].is_cpu_evicted());
+    assert!(!scene.textures[3].texture_ready);
+
+    // A stale GPU cache still recovers normally. Changed pixels, embedded
+    // overlays and duplicate IDs must all take the ordinary restore path.
+    vfs.add_loose_file(path, bytes);
+    scene.restore_evicted_cpu_pixels(&vfs, |_, _| false);
+    assert!(scene.textures[2].get_texture().is_some());
+    scene.textures[1].mark_pixels_overlaid();
+    assert!(!scene.reusable_graphs(&snap.textures)[1]);
+    scene.apply_snapshot_v1(&snap, &vfs).unwrap();
+    assert_ne!(scene.textures[1].get_generation(), generation);
+    let mut saved = snap.textures;
+    saved[0].r_value = 70;
+    assert!(!scene.reusable_graphs(&saved)[1]);
+    saved[0].r_value = 100;
+    saved[0].rgba = Some(vec![0; 4]);
+    assert!(!scene.reusable_graphs(&saved)[1]);
+    saved[0].rgba = None;
+    saved[1].id = 1;
+    assert!(!scene.reusable_graphs(&saved)[1]);
 }

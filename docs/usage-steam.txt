@@ -1,4 +1,9 @@
-樱花，萌放。Steam 官中 v1.0.2 / v1.18.2 · 1440p 1.31
+樱花，萌放。Steam 官中 v1.0.2 / v1.18.2 · 1440p 1.32
+
+可选高清 OP
+下载 Sakura1440-OP-Steam-1.32.zip，将 OP-1440p60-Steam 整个文件夹解压到本启动器 EXE 旁。请保留游戏 movie 目录中的 01.wmv 和 02.wmv。
+首次启动会在该文件夹内还原两支 2560×1440、60 fps 的影片，请预留约 500 MB 额外空间。保留官中内嵌字幕和特效。
+不装可选包时播放原片。关闭游戏后移走 OP-1440p60-Steam 文件夹即可卸载。安装异常请看启动器旁的 .launch.log，播放结果见 OP-1440p60-Steam/playback.log。
 
 将 Sakura1440-Steam 文件夹完整解压到 Sakura.hcb 所在目录。保留 Sakura.exe、Sakura.dll 和字体文件。无需萌译补丁。
 

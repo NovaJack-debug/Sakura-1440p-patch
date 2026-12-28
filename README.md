@@ -4,6 +4,14 @@
 
 为《樱花萌放。》（さくら、もゆ。）提供 Windows 64 位的 2560 × 1440 内部渲染。补丁以 RFVP 为基础，支持 Steam 官中基础版和官方补丁版、日文原版、萌译汉化 v0.1.8+HS 和萌译汉化 v0.2.0_0222_fix1。
 
+## 1.32 更新
+
+- **可选高清 OP**。三个启动器都支持两支 2560×1440、60 fps 的 OP，剧情和影片鉴赏共用播放器。官中保留内嵌字幕和特效，萌译继续使用原汉化 ASS 字幕。未安装高清包或高清片启动失败时播放原片。
+- 修复音乐鉴赏开启随机播放后点击「下一首」可能卡死的问题。
+- 修复角色单独设置中问号头像下方提前显示真名的问题，清除官中「其他女性」「其他男性」两侧残字。
+- 恢复字体选择按钮的上下白线，重绘下拉列表的双箭头滑块，去掉重复的 UP、DOWN 按钮。保留滚轮和拖动操作。
+- 优化 Ctrl 快进时的回跳快照压缩，读档时并行读取回跳历史，减少重复处理。
+
 ## 1.31 更新
 
 - **LOG 重播和回跳分开操作**。鼠标移到喇叭时只高亮对应的语音按钮，移到正文时只高亮文本框。点击喇叭或头像重播该行语音，点击正文回到该句。修复滚动后语音与台词错行的问题。
@@ -41,14 +49,14 @@
 
 ## 下载和使用
 
-Steam 官中、日文版和萌译汉化版见 [1.31 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.31)。三版全解锁存档见 [1.11 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.11)。
+主补丁和可选高清 OP 见 [1.32 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.32)。三版全解锁存档见 [1.11 Release](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/tag/1.11)。
 
 | 下载包 | 游戏版本 | 本地模式存档目录 |
 | --- | --- | --- |
-| `Sakura1440-Steam-1.31.zip` | Steam 官中 v1.0.2 / v1.18.2 | `Steam-CN/save` 或 `Steam-CN-118/save` |
-| `Sakura1440-JP-1.31.zip` | 日文原版 | `Japanese/save` |
-| `Sakura1440-CN-1.31.zip` | Windows 汉化 v0.1.8+HS | `Chinese/save` |
-| `Sakura1440-CN-1.31.zip` | Windows 汉化 v0.2.0_0222_fix1 | `Chinese-v020/save` |
+| `Sakura1440-Steam-1.32.zip` | Steam 官中 v1.0.2 / v1.18.2 | `Steam-CN/save` 或 `Steam-CN-118/save` |
+| `Sakura1440-JP-1.32.zip` | 日文原版 | `Japanese/save` |
+| `Sakura1440-CN-1.32.zip` | Windows 汉化 v0.1.8+HS | `Chinese/save` |
+| `Sakura1440-CN-1.32.zip` | Windows 汉化 v0.2.0_0222_fix1 | `Chinese-v020/save` |
 
 1. 将 ZIP 内的整个文件夹解压到包含 `Sakura.hcb` 的游戏目录。
 2. Steam 玩家请按[启动选项说明](docs/usage-steam.txt)设置完整路径和 `--steam-launch %command%`，再从库启动。其他版本直接运行解压后的启动器。日文与汉化版可同时安装。
@@ -57,6 +65,19 @@ Steam 官中、日文版和萌译汉化版见 [1.31 Release](https://github.com/
 从原版迁移时可使用 [FVP 存档转换器 1.00](https://github.com/NovaJack-debug/FVP-Save-Bridge/releases/tag/1.00)。剧情续玩为实验功能，请先备份。
 
 同一汉化版本更新启动器时可以继续使用有效的 RFVP 存档。安装对应的全解锁存档前，请先备份存档目录里的 `rfvp_global.bin`。全解锁存档包含通关状态、各项鉴赏与全篇已读，使用游戏默认设置。
+
+## 可选高清 OP
+
+每包都含 OP1、OP2 的差分数据。只需下载与主补丁匹配的一包。将 ZIP 里的整个文件夹解压到启动器 EXE 旁，保留游戏目录中的 `movie/01.wmv` 和 `movie/02.wmv`。
+
+| 版本 | 可选下载 | 解压后的位置 |
+| --- | --- | --- |
+| Steam 官中两版 | [Sakura1440-OP-Steam-1.32.zip](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/download/1.32/Sakura1440-OP-Steam-1.32.zip) | `Sakura1440-Steam/OP-1440p60-Steam/` |
+| 日文原版、萌译两版 | [Sakura1440-OP-JP-CN-1.32.zip](https://github.com/NovaJack-debug/Sakura-1440p-patch/releases/download/1.32/Sakura1440-OP-JP-CN-1.32.zip) | `Sakura1440-JP/OP-1440p60/` 或 `Sakura1440-CN/OP-1440p60/` |
+
+首次启动会校验原片并自动生成两支高清 MP4。每个启动器目录连同差分包请预留约 1 GB，初次启动可能稍慢。同时使用日文版和萌译版时，请各解压一份。萌译版需保留原汉化的字幕、字体及 libass。
+
+在「鉴赏模式 → 影片鉴赏」可检查播放效果。可选包目录里的 `playback.log` 记录实际使用的影片，`HD` 表示高清片，`original` 表示回退到原片。未生成 MP4 时请检查启动器旁的 `.launch.log`。关闭游戏后移走可选包目录即可恢复原片。
 
 ## 原版与 1440p 画面对比
 

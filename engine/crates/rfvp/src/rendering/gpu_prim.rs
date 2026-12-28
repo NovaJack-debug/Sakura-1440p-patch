@@ -740,6 +740,10 @@ impl GpuPrimRenderer {
 
                 if let Some(graph_id) = graph_id {
                     if let Some(g) = graphs.get(graph_id as usize) {
+                        if MotionManager::is_font_step_button(&draw_prim, g) {
+                            visit[prim_idx] = 2;
+                            return;
+                        }
                         self.push_debug_tile(draw_id, graph_id, DebugPrimTileKind::Sprt, Some(g));
                         self.upload_graph_if_needed(resources, graph_id, g);
                         if self.graph_cache.contains_key(&graph_id) {
@@ -799,6 +803,15 @@ impl GpuPrimRenderer {
 
                                 let uv0 = vec2(u / tw as f32, v / th as f32);
                                 let uv1 = vec2((u + w) / tw as f32, (v + h) / th as f32);
+                                // The OP texture is 1440p but the script positions sprites in 720p.
+                                // Cover the movie primitive with the entire texture, without a CPU resize.
+                                let (w, h, uv0, uv1) = if tex_id == -2 && (tw, th) == (2560, 1440)
+                                    && (draw_prim.get_w(), draw_prim.get_h()) == (1280, 720)
+                                {
+                                    (1280.0, 720.0, vec2(0.0, 0.0), vec2(1.0, 1.0))
+                                } else {
+                                    (w, h, uv0, uv1)
+                                };
                                 let color = vec4(1.0, 1.0, 1.0, draw_alpha);
                                 let off_x = g.get_offset_x() as f32 + clip_x;
                                 let off_y = g.get_offset_y() as f32 + clip_y;
@@ -1407,4 +1420,51 @@ fn adaptive_gpu() {
     let right=linear(at(51))/linear(at(60));
     println!("split glyph transmission: {} {}",left,right);
     assert!((left-right).abs()<0.035);
+}
+
+#[cfg(all(test,windows))]
+#[test]
+#[ignore = "requires the two optional OP files next to the test binary"]
+fn sakura_hd_movie_layer() {
+    use crate::subsystem::resources::videoplayer::*;
+    use crate::subsystem::resources::vfs::Vfs;
+    let scene = (1280,720);
+    let size = (2560,1440);
+    let res = offscreen_resources(size);
+    let target = RenderTarget::new(&res,scene,size,None);
+    let mut renderer = GpuPrimRenderer::new(res.clone(),scene);
+    let mut motion = MotionManager::new();
+    let mut player = VideoPlayerManager::new();
+    player.set_scene_size(scene);
+    let vfs = Vfs::default();
+    for n in [1,2] {
+        let name = format!("movie/0{n}.wmv");
+        player.start(MovieRequest {name:&name, mode:MovieMode::LayerNoAudio,screen_w:scene.0,screen_h:scene.1,vfs:&vfs,audio:None}, &mut motion).unwrap();
+        assert!(player.is_playing());
+        // Make all four corners distinguishable before the GPU upload.
+        let mut image = image::RgbaImage::new(size.0,size.1);
+        for (x,y,px) in image.enumerate_pixels_mut() {
+            *px=image::Rgba([if x<1280 {255}else{0},if y<720 {255}else{0},0,255]);
+        }
+        motion.load_texture_from_buff(MOVIE_GRAPH_ID,image.into_raw(),size.0,size.1).unwrap();
+        renderer.build(&res,&motion);
+        assert!(renderer.root0_draw_end>0);
+        let mut enc=res.device.create_command_encoder(&Default::default());
+        renderer.draw_reading_tree(&res,&mut enc,&target,false);
+        let read=target.encode_readback_rgba8(&res.device,&mut enc);
+        res.queue.submit(Some(enc.finish()));
+        let pixels=read.map_to_rgba8(&res.device);
+        for y in [30usize,1410] {
+            for x in [30usize,2530] {
+                let offset=4*(2560*y+x);
+                assert_eq!(pixels[offset]>127,x<1280);
+                assert_eq!(pixels[offset+1]>127,y<720);
+            }
+        }
+        player.tick(&mut motion).unwrap();
+        let graph=&motion.graphs()[MOVIE_GRAPH_ID as usize];
+        assert_eq!(graph.image_dimensions(),Some(size));
+        player.stop(&mut motion);
+        assert!(!player.is_loaded() && !player.is_playing());
+    }
 }

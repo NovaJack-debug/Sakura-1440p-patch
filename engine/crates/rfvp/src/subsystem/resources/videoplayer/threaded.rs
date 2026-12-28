@@ -1256,12 +1256,22 @@ impl MovieSource for MpegPlayback {
     }
 }
 
+#[cfg(windows)]
+mod sakura_hd;
+
 /// Open a movie for the threaded decoders, which read a file: the movie itself when it is a
 /// loose file of the game, otherwise a copy extracted from its pack into a cache directory.
 pub(super) fn open(
     request: &MovieRequest<'_>,
     #[cfg(windows)] subtitles: Option<&SakuraOpSubtitles>,
+    #[cfg(windows)] sakura: bool,
 ) -> Result<Box<dyn MovieSource>> {
+    #[cfg(windows)]
+    if sakura {
+        if let Some(source) = sakura_hd::try_open(request, subtitles) {
+            return Ok(source);
+        }
+    }
     let path = resolve_movie_real_path(request.vfs, request.name)?;
     let audio = request.audio.clone();
     let (mode, screen_w, screen_h) = (request.mode, request.screen_w, request.screen_h);
@@ -1453,6 +1463,53 @@ mod stream_tests {
                 done.store(true, Ordering::Relaxed);
             });
             Ok(())
+        }
+    }
+
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires local 1440p openings and the translation's subtitle helper"]
+    fn sakura_hd_audio_and_subtitles() {
+        let root = PathBuf::from(std::env::var_os("SAKURA_SUB_TEST").unwrap());
+        let subs = SakuraOpSubtitles {root,version_020:false};
+        check_hd_opening_audio(Some(&subs));
+    }
+
+    #[cfg(all(windows, feature = "gpu-render", not(feature = "old_school")))]
+    #[test]
+    #[ignore = "run as Sakura1440-Steam.exe with the local Steam HD pack"]
+    fn sakura_hd_steam_audio() {
+        assert!(sakura_hd::is_steam_launcher(&std::env::current_exe().unwrap()));
+        check_hd_opening_audio(None);
+    }
+
+    #[cfg(windows)]
+    fn check_hd_opening_audio(subs: Option<&SakuraOpSubtitles>) {
+        let vfs = Vfs::default();
+        for name in ["movie/01.wmv","movie/02.wmv"] {
+            let backend = CollectBackend::default();
+            let am = Arc::new(AudioManager::with_backend(Box::new(backend.clone())));
+            let request = MovieRequest { name, mode:MovieMode::LayerWithAudio, screen_w:1280,screen_h:720,
+                vfs:&vfs,audio:Some(am) };
+            let mut source = sakura_hd::try_open(&request,subs).unwrap();
+            let first=source.next_frame().unwrap().unwrap();
+            assert_eq!((first.width,first.height),(2560,1440));
+            let start=Instant::now();
+            let mut shown=1;
+            while start.elapsed().as_secs_f32()<2.0 {
+                if source.next_frame().unwrap().is_some() {shown+=1;}
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            eprintln!("{name} {shown} frames in 2s");
+            assert!(shown>=95);
+            source.stop();
+            for _ in 0..500 {
+                if backend.done.load(Ordering::Relaxed){break;}
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(backend.done.load(Ordering::Relaxed));
+            assert!(backend.pcm.lock().unwrap().iter().any(|x|x.unsigned_abs()>100));
         }
     }
 

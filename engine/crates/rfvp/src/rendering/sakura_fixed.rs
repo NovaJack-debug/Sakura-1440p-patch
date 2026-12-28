@@ -305,28 +305,31 @@ fn fill(out: &mut RgbaImage, (x, y, w, h): Cell, p: Rgba<u8>) {
     }
 }
 
-pub(super) fn portraits(src: &RgbaImage, out: &mut RgbaImage, unknown: bool) {
-    for y in (0..660).step_by(165) {
-        for x in (0..1080).step_by(135) {
-            picture(src, out, (x, y, 135, if unknown { 165 } else { 153 }));
-            // The locked atlas also contains named generic characters and
-            // blank cells. Only replace the repeated question-mark pattern.
-            if unknown
-                && [57, 67, 77]
-                    .iter()
-                    .all(|&dx| src[(x + dx, y + 156)][3] == 121)
-            {
-                let ink = if y % 330 == 0 && x % 270 != 0 {
-                    PEACH
-                } else {
-                    WHITE
-                };
-                fill(out, (x + 51, y + 153, 33, 12), Rgba([0; 4]));
-                for dx in [54, 64, 74] {
-                    lettering(out, "?", (x + dx, y + 155, 7, 10), ink, Face::Gothic);
-                }
-            }
+// The bottom 12 pixels contain a caption and two rounded rules. Localized
+// glyphs can be wider than the new text. Rebuild the whole interior from
+// clean columns on either side, retaining each state's original end caps.
+pub(super) fn portrait_strip(out: &mut RgbaImage, x: u32, y: u32, half: u32) {
+    let left = 2 * (x + 8);
+    let right = 2 * (x + 135 - 8);
+    for j in 2 * y..2 * (y + 12) {
+        let a = out[(left - 1, j)];
+        let b = out[(right, j)];
+        for i in left..right {
+            out[(i, j)] = if i < 2 * (x + 67 - half) {
+                a
+            } else if i >= 2 * (x + 68 + half) {
+                b
+            } else {
+                Rgba([0; 4])
+            };
         }
+    }
+}
+
+pub(super) fn anonymous_caption(out: &mut RgbaImage, x: u32, y: u32, ink: Rgba<u8>) {
+    portrait_strip(out, x, y, 17);
+    for dx in [54, 64, 74] {
+        lettering(out, "?", (x + dx, y + 2, 7, 10), ink, Face::Gothic);
     }
 }
 
@@ -410,6 +413,25 @@ pub(super) fn checks(out: &mut RgbaImage) {
         let cell = (x, 624, 26, 24);
         fill(out, cell, Rgba([0; 4]));
         check(out, cell, outlined);
+    }
+}
+
+pub(super) fn font_scroll(out: &mut RgbaImage) {
+    // Leave the thumb's end rules and transparent gaps intact. Both
+    // triangles belong to one draggable sprite, with inverted hover ink.
+    for (x, hover) in [(367, false), (387, true)] {
+        let cell = (x, 566, 20, 28);
+        fill(out, cell, Rgba([41, 24, 16, 153]));
+        if !hover {
+            mark(out, cell, Rgba([255, 255, 255, 52]), |u, v| {
+                symbols::petals((u - 17.) / 2.3, (v - 23.) / 2.3)
+            });
+        }
+        mark(out, cell, WHITE, |u, v| {
+            let t = v.min(28. - v);
+            let triangle = t < 13. && (u - 10.).abs() < (t - 1.) * 7. / 12.;
+            triangle != hover
+        });
     }
 }
 
@@ -1096,6 +1118,25 @@ mod tests {
         assert_eq!(img[(717, 1270)], PEACH);
         assert_eq!(img[(822, 1270)], PEACH);
     }
+    #[test]
+    fn font_picker_thumb_preserves_rules_and_states() {
+        let mut img = RgbaImage::from_pixel(815, 1192, PEACH);
+        font_scroll(&mut img);
+        for (x, hover) in [(734, false), (774, true)] {
+            for y in [1128, 1131, 1188, 1191] {
+                assert!((x..x + 40).all(|i| img[(i, y)] == PEACH));
+            }
+            for y in [1148, 1171] {
+                assert_eq!(img[(x + 20, y)] == WHITE, !hover);
+                assert_eq!(img[(x + 1, y)] == WHITE, hover);
+                assert!((x..x + 20).any(|i| (154..255).contains(&img[(i, y)][3])));
+            }
+            assert_eq!(img[(x + 20, 1160)] == WHITE, hover);
+        }
+        assert_eq!(img[(733, 1160)], PEACH);
+        assert_eq!(img[(814, 1160)], PEACH);
+    }
+
     #[test]
     fn playlist_has_one_label_for_every_track() {
         let mut ids = PLAY_ORDER;

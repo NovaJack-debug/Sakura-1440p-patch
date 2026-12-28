@@ -149,6 +149,11 @@ impl SaveStateSnapshotV1 {
 
 pub fn append_state_chunk_v1(out: &mut Vec<u8>, snap: &SaveStateSnapshotV1) -> Result<()> {
     let payload = snapshot_codec::encode(snap).context("serialize SaveStateSnapshotV1")?;
+    // The footer is appended separately. Include it in the reservation to
+    // avoid doubling the allocation charged to the rewind queue for 8 bytes.
+    if payload.len() <= MAX_STATE_PAYLOAD_BYTES {
+        out.reserve(payload.len() + snapshot_codec::FOOTER_LEN);
+    }
     snapshot_codec::append_chunk(
         out,
         &payload,

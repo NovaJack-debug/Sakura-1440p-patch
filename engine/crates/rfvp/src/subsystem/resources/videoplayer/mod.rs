@@ -183,6 +183,8 @@ impl VideoPlayerManager {
             &request,
             #[cfg(all(windows, not(feature = "no_std"), feature = "native-video", feature = "audio"))]
             self.sakura_subtitles.as_ref(),
+            #[cfg(all(windows, not(feature = "no_std"), feature = "native-video", feature = "audio"))]
+            self.scene_size.is_some(),
         )?;
         self.playing = true;
         self.modal = matches!(request.mode, MovieMode::ModalWithAudio);

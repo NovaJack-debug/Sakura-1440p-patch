@@ -112,7 +112,87 @@ fn collect(dir: &Path, limit: u64) -> Result<()> {
     Ok(())
 }
 
+// Keep the store lock until every read has finished. A writer may collect old
+// blocks as soon as this load returns, even if the player is still in the LOG.
+fn read_blocks(dir: &Path, index: &Index, budget: u64) -> Result<HashMap<Hash, Arc<Vec<u8>>>> {
+    use std::io::Read;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let mut hashes = Vec::new();
+    let mut unique = HashSet::new();
+    for row in &index.rows {
+        ensure!(row.index <= 65535, "invalid history row");
+        for &id in &row.blocks {
+            let hash = *index.dictionary.get(id as usize).context("invalid block reference")?;
+            if unique.insert(hash) { hashes.push(hash); }
+        }
+    }
+    drop(unique);
+    let used = AtomicU64::new(0);
+    let read = |batch: &[Hash]| -> Result<Vec<_>> {
+        let mut blocks = Vec::with_capacity(batch.len());
+        for hash in batch {
+            // Check the opened file, avoiding a second path lookup. Reserve
+            // against one shared budget before any reader allocates its buffer.
+            let mut file = fs::OpenOptions::new().read(true).share_mode(1)
+                .open(dir.join(block_name(hash)))?;
+            let len = file.metadata()?.len();
+            ensure!(len <= budget && used.fetch_add(len, Ordering::Relaxed) <= budget - len,
+                "oversized history");
+            let mut bytes = vec![0; len as usize];
+            file.read_exact(&mut bytes)?;
+            ensure!(digest(&bytes)? == *hash, "invalid history block");
+            blocks.push((*hash, Arc::new(bytes)));
+        }
+        Ok(blocks)
+    };
+
+    // Large saves can reference thousands of small files. Use up to four
+    // readers including this thread, and no extra threads for small histories.
+    let mut cache = HashMap::with_capacity(hashes.len());
+    let mut batches = hashes.chunks(hashes.len().div_ceil(4).max(64));
+    let Some(first) = batches.next() else { return Ok(cache) };
+    std::thread::scope(|scope| -> Result<()> {
+        let mut workers = Vec::new();
+        for batch in batches {
+            let task = move || read(batch);
+            match std::thread::Builder::new().spawn_scoped(scope, task) {
+                Ok(worker) => workers.push(worker),
+                Err(_) => cache.extend(task()?),
+            }
+        }
+        cache.extend(read(first)?);
+        for worker in workers {
+            cache.extend(worker.join().ok().context("history reader failed")??);
+        }
+        Ok(())
+    })?;
+    Ok(cache)
+}
+
 impl History {
+    // Read immutable history blocks while the VM restores graphics and audio.
+    // Only the VM mutates the scene. Join before the first frame or F7 input.
+    pub(crate) fn load_with_scene(&mut self, dir: Option<&Path>, slot: u32, save: &[u8],
+        restore: impl FnOnce() -> Result<()>) -> Result<()> {
+        let load = || Self::for_slot(dir, slot, save);
+        std::thread::scope(|scope| {
+            let reader = dir.and_then(|_| std::thread::Builder::new()
+                .name("rewind-load".into()).spawn_scoped(scope, load).ok());
+            let scene = restore();
+            let history = match reader {
+                Some(reader) => reader.join().unwrap_or_else(|_| Err(anyhow::anyhow!("history reader failed"))),
+                None => load(),
+            };
+            scene?;
+            *self = history.unwrap_or_else(|err| {
+                log::warn!("slot {slot}: invalid rewind history: {err}");
+                Self::default()
+            });
+            Ok(())
+        })
+    }
+
     pub(crate) fn for_slot(dir: Option<&Path>, slot: u32, save: &[u8]) -> Result<Self> {
         if let Some(dir) = dir {
             if let Some(history) = Self::shared_load(dir, slot, save)? { return Ok(history); }
@@ -167,28 +247,11 @@ impl History {
         let index = index_read(&path)?;
         if index.save != digest(save)? { return Ok(None); }
         let mut history = Self { pending: index.pending, ..Self::default() };
-        let mut cache = HashMap::new();
-        let mut used = 0;
+        let cache = read_blocks(dir, &index, BUDGET as u64)?;
         for row in index.rows {
-            ensure!(row.index <= 65535, "invalid history row");
-            let mut blocks = Vec::new();
-            for id in row.blocks {
-                let hash = *index.dictionary.get(id as usize).context("invalid block reference")?;
-                let block = match cache.get(&hash) {
-                    Some(block) => Arc::clone(block),
-                    None => {
-                        let path = dir.join(block_name(&hash));
-                        used += fs::metadata(&path)?.len();
-                        ensure!(used <= BUDGET as u64, "oversized history");
-                        let bytes = fs::read(path)?;
-                        ensure!(digest(&bytes)? == hash, "invalid history block");
-                        let block = Arc::new(bytes);
-                        cache.insert(hash, block.clone());
-                        block
-                    }
-                };
-                blocks.push(block);
-            }
+            // The earlier pass validated every reference and loaded its hash once.
+            let blocks = row.blocks.into_iter()
+                .map(|id| cache[&index.dictionary[id as usize]].clone()).collect();
             let point = Some(Arc::new(Point::loaded(blocks, row.label)));
             if row.index == 0 { history.current = point; }
             else {
@@ -211,6 +274,59 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parallel_history_blocks_keep_order_budget_and_integrity() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("sakura-read-blocks-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let mut dictionary = Vec::new();
+        for value in 0..256u32 {
+            let bytes = value.to_le_bytes();
+            let hash = digest(&bytes)?;
+            fs::write(dir.join(block_name(&hash)), bytes)?;
+            dictionary.push(hash);
+        }
+        dictionary.push(dictionary[3]); // An alias must cost no additional space.
+        dictionary.push(digest(b"unused")?);
+        let mut index = Index {
+            version: 1, save: digest(b"save")?, time: 0, pending: true, dictionary,
+            rows: vec![
+                Row { index: 0, label: "new".into(), blocks: (0..256).rev().collect() },
+                Row { index: 2, label: "old".into(), blocks: vec![256, 3] },
+            ],
+        };
+        let path = index_path(&dir, 1);
+        fs::write(&path, crate::subsystem::snapshot_codec::encode(&index)?)?;
+        let loaded = History::shared_load(&dir, 1, b"save")?.unwrap();
+        assert!(loaded.pending && loaded.rows[0].is_none());
+        let current = loaded.current.as_ref().unwrap().compress(None)?;
+        let old = loaded.rows[1].as_ref().unwrap().compress(None)?;
+        for (block, value) in current.iter().zip((0..256u32).rev()) {
+            assert_eq!(block.as_slice(), value.to_le_bytes());
+        }
+        assert!(Arc::ptr_eq(&old[0], &old[1]) && Arc::ptr_eq(&old[0], &current[252]));
+        assert_eq!(read_blocks(&dir, &index, 1024)?.len(), 256);
+        assert!(read_blocks(&dir, &index, 1023).is_err());
+        let mut live = History::default();
+        live.load_with_scene(Some(&dir), 1, b"save", || Ok(()))?;
+        assert_eq!(live.current.as_ref().unwrap().label, "new");
+        let failed = live.load_with_scene(Some(&dir), 2, b"missing", || anyhow::bail!("scene failed"));
+        assert!(failed.is_err());
+        assert_eq!(live.current.as_ref().unwrap().label, "new");
+        fs::write(dir.join(block_name(&index.dictionary[1])), b"oops")?;
+        assert!(History::shared_load(&dir, 1, b"save").is_err());
+        live.load_with_scene(Some(&dir), 1, b"save", || Ok(()))?;
+        assert!(live.current.is_none() && live.rows.is_empty());
+        index.rows[0].blocks.push(258);
+        assert!(read_blocks(&dir, &index, 1024).unwrap_err().to_string().contains("reference"));
+        for hash in &index.dictionary[..256] {
+            fs::remove_file(dir.join(block_name(hash)))?;
+        }
+        fs::remove_file(path)?;
+        fs::remove_file(dir.join("store.lock"))?;
+        fs::remove_dir(dir)?;
+        Ok(())
+    }
+
     #[test]
     fn slots_share_blocks_and_eviction_preserves_regular_saves() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("sakura-shared-store-test-{}", std::process::id()));

@@ -175,7 +175,6 @@ impl Options {
         let mut items = Vec::new();
         let mut meters = Vec::new();
         let mut subtitle = None;
-        let mut portrait = None;
         let base = match src.dimensions() {
             (1280, 720) if name.starts_with("opt_sheet") => {
                 let page = name.strip_prefix("opt_sheet")?.parse::<usize>().ok()?;
@@ -193,21 +192,10 @@ impl Options {
                 img
             }
             (1080, 660) => {
-                let mut img = src.clone();
-                if matches!(
-                    (name.as_str(), crc),
-                    ("opt_o_pts1", 0xec7abf68)
-                        | ("opt_o_pts2", 0xa8859092 | 0x11554510 | 0xd251c0ca)
-                        | ("opt_v_pts1", 0xba548455)
-                        | ("opt_v_pts2", 0x9768a5ad)
-                ) {
-                    portrait = Some(true);
-                } else {
-                    let (lang, second, short) = labels::portraits(&name, crc)?;
-                    captions(&mut img, lang, second, short, &mut items);
-                    portrait = Some(false);
-                }
-                img
+                let sheet = labels::portraits(&name, crc)?;
+                let mut out = fixed::double(src);
+                portraits(src, &mut out, sheet, fonts, self.applied);
+                return Some(DynamicImage::ImageRgba8(out));
             }
             (w, h) => {
                 help::layout(&name, crc, w, h, self.lang, &mut items)?;
@@ -217,9 +205,6 @@ impl Options {
         // A 2x atlas keeps the script's normalized UVs. Isolate adjacent
         // controls when expanding the original art, then rasterize at 2x.
         let mut out = fixed::double(&base);
-        if let Some(unknown) = portrait {
-            fixed::portraits(src, &mut out, unknown);
-        }
         if subtitle.is_some() {
             fixed::options(src, &mut out, name == "opt_sheet3");
         }
@@ -227,6 +212,7 @@ impl Options {
             symbols::paint_header(&mut out, false);
             symbols::speakers(&mut out);
             fixed::checks(&mut out);
+            fixed::font_scroll(&mut out);
             // The VM assembles every percentage and speed from ten
             // individual 11x15 digit sprites. Never cross a cell boundary.
             for y in 1128..1158 {
@@ -695,12 +681,14 @@ fn buttons(img: &mut RgbaImage, lang: Language, items: &mut Vec<Label>) {
         (670, PEACH, DARK),
         (770, WHITE, DARK),
     ] {
-        // Fill the entire 100x30 cell, including both one-pixel rules
-        // and their antialias fringe. Leave the adjacent name field alone.
+        // Match the other idle options' full-width rules, with a clean
+        // solid fill for hover/selection. Do not touch the name field.
         for y in 534..564 {
             for i in x..x + 100 {
                 let dx = i - x;
-                img[(i, y)] = if x == 285 && (27..100).contains(&dx) {
+                img[(i, y)] = if x == 285 && matches!(y, 534 | 563) {
+                    WHITE
+                } else if x == 285 && (27..100).contains(&dx) {
                     let sample = flower[(dx - 27, (y - 534).saturating_sub(2).min(27))];
                     let t = ((sample[0] as f32 - floor) / range).clamp(0., 1.);
                     let mut pixel = fill;
@@ -719,49 +707,48 @@ fn buttons(img: &mut RgbaImage, lang: Language, items: &mut Vec<Label>) {
     }
 }
 
-fn captions(
-    img: &mut RgbaImage,
-    lang: Language,
-    second: bool,
-    short: bool,
-    items: &mut Vec<Label>,
+fn portraits(
+    src: &RgbaImage,
+    out: &mut RgbaImage,
+    sheet: labels::Portraits,
+    fonts: &FontFallbackSet,
+    style: Settings,
 ) {
-    let names = lang.names();
     for row in 0..4 {
         for col in 0..8 {
-            let index = (if second { 8 } else { 0 }) + row / 2 * 4 + col / 2;
-            if index >= names.len() || (short && index > 12) {
+            let Some(name) = sheet.caption(row, col) else {
                 continue;
-            }
+            };
             let x = (col * 135) as u32;
             let y = (row * 165 + 153) as u32;
+            fixed::picture(src, out, (x, y - 153, 135, 153));
             let color = if row % 2 == 0 && col % 2 == 1 {
                 PEACH
             } else {
                 WHITE
             };
-            // The name sits in a transparent gap in the border. Keep all
-            // portrait pixels, including silhouettes and locked variants.
-            let extra = if lang == Language::Meng { 1 } else { 4 };
-            let name = names[index];
-            let half = (name.chars().count() as u32 * 7 + extra).clamp(22, 57);
-            for j in y..y + 12 {
-                for i in x + 67 - half..x + 68 + half {
-                    img[(i, j)] = Rgba([0, 0, 0, 0]);
-                }
+            if name == "???" {
+                fixed::anonymous_caption(out, x, y, color);
+                continue;
             }
-            items.push(
-                Label::new(
-                    name,
-                    (x + 68 - half) as i32,
-                    (y + 6) as i32,
-                    half as i32 * 2 - 1,
-                    11,
-                    color,
-                    true,
-                )
-                .within_height(12),
-            );
+            let extra = if sheet.lang == Some(Language::Meng) {
+                1
+            } else {
+                4
+            };
+            let half = (name.chars().count() as u32 * 7 + extra).clamp(22, 57);
+            fixed::portrait_strip(out, x, y, half);
+            Label::new(
+                name,
+                (x + 68 - half) as i32,
+                (y + 6) as i32,
+                half as i32 * 2 - 1,
+                11,
+                color,
+                true,
+            )
+            .within_height(12)
+            .paint(fonts, out, style);
         }
     }
 }
@@ -770,6 +757,58 @@ fn captions(
 mod tests {
     use super::*;
     use crate::subsystem::resources::text_manager::FONTFACE_MS_MINCHO;
+
+    #[test]
+    fn portrait_names_respect_locked_and_anonymous_states() {
+        for (name, crc) in [
+            ("opt_m_pts1", 0x2a3e957d),
+            ("opt_m_pts1", 0xb8018d64),
+            ("opt_m_pts1", 0xbc828023),
+            ("opt_s_pts2", 0x83ab34da),
+            ("opt_s_pts2", 0x6db794fb),
+            ("opt_s_pts2", 0x08f60583),
+        ] {
+            let sheet = labels::portraits(name, crc).unwrap();
+            for row in 0..4 {
+                for col in 0..8 {
+                    let text = sheet.caption(row, col);
+                    if name == "opt_s_pts2" && row >= 2 && col >= 2 {
+                        assert_eq!(text, None);
+                    } else {
+                        assert_eq!(text.unwrap() == "???", row % 2 == 1 && col % 2 == 1);
+                    }
+                }
+            }
+        }
+        let anon = labels::portraits("opt_o_pts2", 0x11554510).unwrap();
+        assert_eq!(anon.caption(0, 0), Some("???"));
+        assert_eq!(anon.caption(2, 2), Some("其他男性"));
+        assert_eq!(anon.caption(2, 4), Some("其他女性"));
+        assert_eq!(anon.caption(3, 5), Some("???"));
+        assert_eq!(anon.caption(3, 6), None);
+        assert!(labels::portraits("opt_m_pts2", 0).is_none());
+    }
+
+    #[test]
+    fn portrait_strip_removes_wide_original_ink_but_keeps_the_rules() {
+        let mut out = RgbaImage::new(270, 24);
+        for y in 0..24 {
+            for x in 60..210 {
+                out[(x, y)] = WHITE;
+            }
+            if y >= 10 {
+                out[(15, y)] = PEACH;
+                out[(254, y)] = PEACH;
+            }
+        }
+        fixed::portrait_strip(&mut out, 0, 0, 32);
+        for y in 0..24 {
+            for x in 16..254 {
+                let rule = y >= 10 && !(70..200).contains(&x);
+                assert_eq!(out[(x, y)], if rule { PEACH } else { Rgba([0; 4]) });
+            }
+        }
+    }
 
     #[test]
     fn meter_labels_stay_clear_of_ticks_and_neighbors() {
@@ -910,7 +949,7 @@ mod tests {
     }
 
     #[test]
-    fn picker_removes_rules_without_touching_the_name_field() {
+    fn picker_draws_both_rules_without_touching_the_name_field() {
         let mut img = RgbaImage::from_pixel(1230, 744, WHITE);
         let paper = Rgba([41, 24, 16, 77]);
         img[(286, 540)] = paper;
@@ -919,14 +958,64 @@ mod tests {
         img[(330, 539)] = Rgba([255, 255, 255, 77]);
         buttons(&mut img, Language::Meng, &mut Vec::new());
         for y in 534..564 {
-            assert!((285..385).all(|x| img[(x, y)][3] == paper[3]));
-            assert_eq!(img[(286, y)], paper);
+            if matches!(y, 534 | 563) {
+                assert!((285..385).all(|x| img[(x, y)] == WHITE));
+            } else {
+                assert!((285..385).all(|x| img[(x, y)][3] == paper[3]));
+                assert_eq!(img[(286, y)], paper);
+            }
             assert_eq!(img[(670, y)], PEACH);
             assert_eq!(img[(770, y)], WHITE);
             assert_eq!(img[(284, y)], WHITE);
             assert_eq!(img[(385, y)], WHITE);
         }
         assert_eq!(img[(334, 546)], Rgba([255, 255, 255, 77]));
+    }
+
+    #[test]
+    #[ignore = "requires local OPTION fixtures"]
+    fn font_picker_only_hits_the_thumb() {
+        use crate::subsystem::resources::prim::PrimType;
+        let root = std::path::PathBuf::from(std::env::var_os("SAKURA_OPTION_FIXTURES").unwrap());
+        let mut game = GameData::default();
+        let motion = &mut game.motion_manager;
+        let pm = &mut motion.prim_manager;
+        pm.prim_init_with_type(0, PrimType::PrimTypeGroup);
+        pm.prim_set_draw(0, 1);
+        pm.prim_init_with_type(1, PrimType::PrimTypeSprt);
+        pm.set_prim_group_in(0, 1);
+        pm.prim_set_texture_id(1, 1);
+        pm.prim_set_pos(1, 0, 0);
+        pm.prim_add_attr(1, 1);
+        let mut checked = false;
+        for dir in std::fs::read_dir(root).unwrap().flatten() {
+            let path = dir.path().join("opt_parts.nvsg");
+            if !path.is_file() {
+                continue;
+            }
+            motion
+                .load_graph(1, "graph/opt_parts", std::fs::read(path).unwrap())
+                .unwrap();
+            checked = true;
+            for (u, v, w, h, enabled) in [
+                (307, 564, 30, 30, false),
+                (337, 564, 30, 30, false),
+                (307, 594, 30, 30, false),
+                (337, 594, 30, 30, false),
+                (367, 564, 20, 32, true),
+                (387, 564, 20, 32, true),
+                (285, 534, 100, 30, true),
+            ] {
+                motion.prim_manager.prim_set_uv(1, u, v);
+                motion.prim_manager.prim_set_size(1, w, h);
+                assert_eq!(
+                    motion.prim_hit(1, true, true, w / 2, h / 2),
+                    enabled,
+                    "{u},{v}"
+                );
+            }
+        }
+        assert!(checked, "missing opt_parts.nvsg");
     }
 
     #[test]
@@ -1102,10 +1191,7 @@ mod tests {
                         continue;
                     }
                     let name = path.file_stem().unwrap().to_str().unwrap();
-                    if name == "opt_parts_W"
-                        || name.starts_with("opt_o_")
-                        || name.starts_with("opt_v_")
-                    {
+                    if name == "opt_parts_W" {
                         continue;
                     }
                     let img = read(&path);
@@ -1120,7 +1206,11 @@ mod tests {
                     if run == 0 {
                         previous.insert(path.clone(), sum);
                     } else {
-                        assert_ne!(sum, previous[&path], "{path:?}");
+                        if matches!(name, "opt_o_pts1" | "opt_v_pts1" | "opt_v_pts2") {
+                            assert_eq!(sum, previous[&path], "{path:?}");
+                        } else {
+                            assert_ne!(sum, previous[&path], "{path:?}");
+                        }
                     }
                     if let Some(output) = std::env::var_os("SAKURA_OPTION_PREVIEW") {
                         out.save(std::path::PathBuf::from(output).join(format!(

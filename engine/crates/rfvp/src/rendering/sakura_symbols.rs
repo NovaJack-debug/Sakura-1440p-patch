@@ -103,7 +103,7 @@ pub(super) fn coverage(i: u32, j: u32, contains: impl Fn(f32, f32) -> bool) -> u
     ((covered * 255 + 8) / 16) as u8
 }
 
-fn petals(x: f32, y: f32) -> bool {
+pub(super) fn petals(x: f32, y: f32) -> bool {
     const AXES: [(f32, f32); 5] = [
         (0., -1.),
         (0.9511, -0.309),

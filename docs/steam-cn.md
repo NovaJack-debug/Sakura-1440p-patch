@@ -2,6 +2,8 @@
 
 ## Steam 启动与云存档
 
+1.32 支持可选的官中高清 OP 包。将 `OP-1440p60-Steam` 目录放在 `Sakura1440-Steam.exe` 旁，保留官中游戏的 `movie` 目录。两个官中版本共用同一套原片和差分。影片包含原有字幕和特效，生成的 MP4 仅保存在本机。
+
 [安装及恢复原版](usage-steam.txt)。Steam 启动选项把原始命令交给 `--steam-launch`。高清程序校验 AppID 2899760、官中版本和原始 Sakura.exe 路径，保留自身为 Steam 跟踪的游戏进程，不启动第二个引擎。直接双击沿用本地模式。
 
 `sakura_cloud.rs` 在 RfvpStorage 层把全局进度和三位数槽位映射到 Steam Auto-Cloud 的 GameInstall/save/*。读、写、列举、读取存档头、删除均按版本前缀隔离。写入先落在本地数据目录，再在同一卷上重命名。基础版使用 sm102_，官方补丁版使用 sm118_。旧版 sNNN.bin 不参与枚举。rewind 和 rewind-history 仅本地保存。云空间与原游戏共享，跨机前检查剩余容量及同步状态。

@@ -69,7 +69,7 @@ use crate::subsystem::components::syscalls::thread::{
 };
 use crate::subsystem::components::syscalls::timer::{TimerGet, TimerSet, TimerSuspend};
 use crate::subsystem::components::syscalls::utils::{
-    BreakPoint, FloatToInt, IntToText, Rand, SysAtSkipName, SysProjFolder,
+    BreakPoint, FloatToInt, IntToText, SysAtSkipName, SysProjFolder,
 };
 use crate::subsystem::components::syscalls::utils::{ExitMode, WindowMode};
 
@@ -600,6 +600,79 @@ impl VmSyscall for GameData {
     }
 }
 
+// The FVP scripts use Rand() % count for shuffle and effect coordinates.
+// vm_mod requires two integers. A float yields Nil and the music selector
+// retries forever before it can even dispatch a play request.
+struct FvpRand;
+impl Syscaller for FvpRand {
+    fn call(&self, _game: &mut GameData, _args: &[Variant]) -> anyhow::Result<Variant> {
+        Ok(Variant::Int(crate::platform_random::range_i32(0, 32768)))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn fvp_rand_supports_integer_modulo() {
+    let mut game = GameData::default();
+    for count in [1, 2, 69, 550, 750] {
+        let value = game.do_syscall("Rand", vec![]).unwrap();
+        let index = crate::script::vm_mod(value, Variant::Int(count));
+        assert!(matches!(index, Variant::Int(i) if (0..count).contains(&i)));
+    }
+}
+
+#[cfg(all(test, windows, not(feature = "no_std"), feature = "gpu-render"))]
+#[test]
+#[ignore = "requires local Sakura scripts"]
+fn music_shuffle_next_returns_an_unlocked_track() {
+    use crate::script::{context::Context, global::GLOBAL, parser::Parser, Table};
+
+    let roots = std::env::var_os("SAKURA_SCRIPT_ROOTS").unwrap();
+    for root in std::env::split_paths(&roots) {
+        let bytes = std::fs::read(root.join("Sakura.hcb")).unwrap();
+        // Next (button 53), mode 3, call selector, store its result in
+        // the requested-track global. Stop before any audio operations.
+        let start = bytes.windows(30).position(|code| {
+            code[..6] == [16, 253, 12, 53, 34, 7]
+                && code[10..17] == [15, 16, 5, 12, 3, 34, 7]
+                && code[21] == 2 && code[26..] == [20, 21, 14, 5]
+        }).expect("shuffle next branch");
+        let mut parser = Parser::from_bytes(bytes, Nls::ShiftJIS).unwrap();
+        let mut game = GameData::default();
+        for (unlocked, expected) in [
+            (&[1][..], 1),
+            (&[1, 4][..], 4),
+            (&[1, 2, 3, 4, 5, 6][..], 6),
+        ] {
+            let mut tracks = Table::new();
+            for &id in unlocked {
+                tracks.insert(id - 1, Variant::True);
+            }
+            let mut recent = Table::new();
+            for i in 0..5 {
+                recent.insert(i, Variant::Int(i as i32 + 1));
+            }
+            {
+                let mut globals = GLOBAL.lock().unwrap();
+                for (id, value) in [(1293, 69), (1294, 0), (1296, 3), (1297, 1), (1299, 0)] {
+                    globals.set(id, Variant::Int(value));
+                }
+                globals.set(1300, Variant::Table(recent));
+                globals.set(1767, Variant::Table(tracks));
+            }
+            let mut ctx = Context::new((start + 10) as u32, 0);
+            for _ in 0..100_000 {
+                if ctx.get_pc() == start + 30 {
+                    break;
+                }
+                ctx.dispatch_opcode(&mut game, &mut parser).unwrap();
+            }
+            assert_eq!(ctx.get_pc(), start + 30, "selector stalled with {unlocked:?}");
+            assert_eq!(GLOBAL.lock().unwrap().get(1294).and_then(Variant::as_int), Some(expected));
+        }
+    }
+}
+
 // no one wants to own this:(
 lazy_static::lazy_static! {
     static ref SYSCALL_TBL : AtomicRefCell<StableHashMap<String, Box<dyn Syscaller + 'static + Send + Sync>>> = {
@@ -627,7 +700,7 @@ lazy_static::lazy_static! {
 
         // utils apis
         m.insert("IntToText".into(), Box::new(IntToText));
-        m.insert("Rand".into(), Box::new(Rand));
+        m.insert("Rand".into(), Box::new(FvpRand));
         m.insert("SysProjFolder".into(), Box::new(SysProjFolder));
         m.insert("SysAtSkipName".into(), Box::new(SysAtSkipName));
         m.insert("Debmess".into(), Box::new(Debmess));

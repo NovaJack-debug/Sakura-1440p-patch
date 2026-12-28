@@ -9,7 +9,7 @@ use crate::subsystem::{
 };
 use anyhow::Result;
 use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 
 use std::sync::{
@@ -34,6 +34,24 @@ impl Drop for Raw {
     }
 }
 
+// Only the compressor keeps this one-line cache. Its raw buffer remains
+// charged to QUEUED. A prefix is just a lookup hint, never proof of equality.
+#[derive(Default)]
+struct RecentChunks {
+    raw: Option<Arc<Raw>>,
+    chunks: HashMap<[u8; 64], (std::ops::Range<usize>, Arc<Vec<u8>>)>,
+}
+
+impl RecentChunks {
+    fn find(&self, rest: &[u8]) -> Option<(usize, Arc<Vec<u8>>)> {
+        let raw = self.raw.as_ref()?;
+        let (range, block) = self.chunks.get(rest.get(..64)?)?;
+        let bytes = &raw.bytes[range.clone()];
+        rest.starts_with(bytes)
+            .then(|| (bytes.len(), block.clone()))
+    }
+}
+
 #[derive(Debug)]
 struct Point {
     label: String,
@@ -55,12 +73,20 @@ impl Point {
     }
 
     fn compress(&self, previous: Option<&Point>) -> Result<&Blocks> {
+        self.compress_with(previous, None)
+    }
+
+    fn compress_with(
+        &self,
+        previous: Option<&Point>,
+        cache: Option<&mut RecentChunks>,
+    ) -> Result<&Blocks> {
         let result = self.blocks.get_or_init(|| {
             let raw = self.raw().expect("unpacked rewind point");
             let prev = previous
                 .and_then(|p| p.blocks.get())
                 .and_then(|b| b.as_ref().ok());
-            Self::encode(&raw.bytes, prev).map_err(|e| e.to_string())
+            Self::encode(&raw, prev, cache).map_err(|e| e.to_string())
         });
         // Publish the blocks before releasing the raw buffer. A concurrent
         // restore can always read one of the two without waiting for zlib.
@@ -70,33 +96,64 @@ impl Point {
         result.as_ref().map_err(|e| anyhow::anyhow!("{e}"))
     }
 
-    fn encode(bytes: &[u8], previous: Option<&Blocks>) -> Result<Blocks> {
+    fn encode(
+        raw: &Arc<Raw>,
+        previous: Option<&Blocks>,
+        cache: Option<&mut RecentChunks>,
+    ) -> Result<Blocks> {
+        let bytes = &raw.bytes;
+        let mut next = RecentChunks::default();
+        if cache.is_some() && raw.reserved > 0 && raw.reserved <= QUEUE_LIMIT / 4 {
+            next.raw = Some(raw.clone());
+        }
         let mut pool: HashSet<Arc<Vec<u8>>> = previous.into_iter().flatten().cloned().collect();
         let mut blocks = Vec::new();
         let mut start = 0;
+        while start < bytes.len() {
+            let rest = &bytes[start..];
+            let (len, block) = if let Some(hit) = cache.as_ref().and_then(|c| c.find(rest)) {
+                hit
+            } else {
+                let len = Self::chunk_len(rest);
+                let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+                encoder.write_all(&rest[..len])?;
+                let compressed = encoder.finish()?;
+                let block = pool.get(&compressed).cloned().unwrap_or_else(|| {
+                    let block = Arc::new(compressed);
+                    pool.insert(block.clone());
+                    block
+                });
+                (len, block)
+            };
+            // The final chunk may be short solely because of EOF. Reusing
+            // that boundary on a longer snapshot would change the split.
+            if next.raw.is_some() && len < rest.len() {
+                next.chunks.insert(
+                    rest[..64].try_into().unwrap(),
+                    (start..start + len, block.clone()),
+                );
+            }
+            blocks.push(block);
+            start += len;
+        }
+        if let Some(cache) = cache {
+            *cache = next;
+        }
+        Ok(blocks)
+    }
+
+    // Content-defined boundaries resynchronize after variable-length text or VM stacks.
+    fn chunk_len(bytes: &[u8]) -> usize {
         let mut hash = 0u32;
-        for (i, &byte) in bytes.iter().enumerate() {
-            // Content-defined boundaries resynchronize after variable-length text or VM stacks.
+        for (i, &byte) in bytes.iter().take(32768).enumerate() {
             hash = hash
                 .wrapping_shl(1)
                 .wrapping_add((byte as u32 + 1).wrapping_mul(0x9e3779b1));
-            let len = i + 1 - start;
-            if i + 1 < bytes.len() && len < 32768 && (len < 4096 || hash & 8191 != 0) {
-                continue;
+            if i + 1 >= 4096 && hash & 8191 == 0 {
+                return i + 1;
             }
-            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
-            encoder.write_all(&bytes[start..=i])?;
-            let compressed = encoder.finish()?;
-            let block = pool.get(&compressed).cloned().unwrap_or_else(|| {
-                let block = Arc::new(compressed);
-                pool.insert(block.clone());
-                block
-            });
-            blocks.push(block);
-            start = i + 1;
-            hash = 0;
         }
-        Ok(blocks)
+        bytes.len().min(32768)
     }
 }
 
@@ -114,12 +171,22 @@ fn worker() -> Option<&'static mpsc::SyncSender<Job>> {
             std::thread::Builder::new()
                 .name("rewind-zlib".into())
                 .spawn(move || {
-                    for job in rx {
-                        if let Some(point) = job.point.upgrade() {
-                            if let Err(e) = point.compress(job.previous.upgrade().as_deref()) {
-                                log::warn!("compress rewind: {e}");
+                    // Release the last raw buffer while idle, then sleep until the next line.
+                    while let Ok(first) = rx.recv() {
+                        let mut cache = RecentChunks::default();
+                        let burst = std::iter::from_fn(|| {
+                            rx.recv_timeout(std::time::Duration::from_secs(1)).ok()
+                        });
+                        for job in std::iter::once(first).chain(burst) {
+                            if let Some(point) = job.point.upgrade() {
+                                if let Err(e) = point.compress_with(
+                                    job.previous.upgrade().as_deref(),
+                                    Some(&mut cache),
+                                ) {
+                                    log::warn!("compress rewind: {e}");
+                                }
+                                job.changed.store(true, Ordering::Release);
                             }
-                            job.changed.store(true, Ordering::Release);
                         }
                     }
                 })
@@ -538,6 +605,12 @@ mod tests {
                 .position(|b| b[..5] == [12, 4, 12, 0, 23] && sakura::word(b, 5) == log.offsets)
                 .unwrap();
             let mut parser = Parser::from_bytes(bytes, Nls::ShiftJIS).unwrap();
+            // Match AppBuilder before executing the script's Y assignments.
+            // Without declared global slots the VM discards those table writes.
+            GLOBAL.lock().unwrap().init_with(
+                parser.get_non_volatile_global_count(),
+                parser.get_volatile_global_count(),
+            );
             let mut game = GameData::default();
             let mut tm = ThreadManager::new();
             let mut history = History::default();
@@ -547,6 +620,10 @@ mod tests {
                     .unwrap();
             }
             assert_eq!(tm.contexts[0].get_pc(), init + 39);
+            assert!(matches!(
+                GLOBAL.lock().unwrap().get(log.offsets),
+                Some(Variant::Table(_))
+            ));
             game.inputs_manager.set_mouse_in(true);
             game.inputs_manager.notify_mouse_down(KeyCode::MouseLeft);
             game.inputs_manager.begin_frame();
@@ -967,6 +1044,33 @@ mod tests {
         large.extend_from_slice(b"oversize");
         history.record(large, "fallback".into()).unwrap();
         assert!(history.current.as_ref().unwrap().raw().is_none());
+    }
+
+    #[test]
+    fn cached_scene_chunks_require_an_exact_match_and_keep_the_same_boundaries() {
+        let make_raw = |bytes: Vec<u8>| {
+            let reserved = bytes.capacity();
+            QUEUED.fetch_add(reserved, Ordering::Relaxed);
+            Arc::new(Raw { bytes, reserved })
+        };
+        let mut cache = RecentChunks::default();
+        let initial = make_raw(vec![7; 32768 * 2 + 250]);
+        let first = Point::encode(&initial, None, Some(&mut cache)).unwrap();
+        let mut changed = initial.bytes.clone();
+        changed[2048] ^= 1; // same prefix, different content
+        changed.extend_from_slice(&[8; 5000]); // old EOF isn't a boundary
+        let changed = make_raw(changed);
+        let cached = Point::encode(&changed, None, Some(&mut cache)).unwrap();
+        assert_eq!(cached, Point::encode(&changed, None, None).unwrap());
+        assert_ne!(first[0], cached[0]);
+        assert!(Arc::ptr_eq(&first[1], &cached[1]));
+        let mut restored = Vec::new();
+        for block in cached {
+            ZlibDecoder::new(block.as_slice())
+                .read_to_end(&mut restored)
+                .unwrap();
+        }
+        assert_eq!(restored, changed.bytes);
     }
 
     #[test]

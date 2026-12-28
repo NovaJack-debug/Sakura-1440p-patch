@@ -28,23 +28,59 @@ pub(super) fn buttons(crc: u32) -> Option<Language> {
     }
 }
 
-pub(super) fn portraits(name: &str, crc: u32) -> Option<(Language, bool, bool)> {
+pub(super) struct Portraits {
+    pub lang: Option<Language>,
+    anonymous: bool,
+    second: bool,
+    short: bool,
+}
+
+impl Portraits {
+    // None is an unused slot. Each 2x2 group has a locked portrait at
+    // bottom right, even when a translation baked a name below the '?'.
+    pub(super) fn caption(&self, row: usize, col: usize) -> Option<&'static str> {
+        let index = (if self.second { 8 } else { 0 }) + row / 2 * 4 + col / 2;
+        if index >= 15 || (self.short && index > 12) {
+            return None;
+        }
+        let locked = row % 2 == 1 && col % 2 == 1;
+        // The two gender groups stay named on anonymous sheets.
+        if locked || (self.anonymous && index < 13) {
+            return Some("???");
+        }
+        Some(self.lang?.names()[index])
+    }
+}
+
+pub(super) fn portraits(name: &str, crc: u32) -> Option<Portraits> {
     let lang = match (name, crc) {
         ("opt_m_pts1", 0xb8018d64)
         | ("opt_m_pts2", 0xeea4eeec)
         | ("opt_s_pts1", 0x93621f41)
-        | ("opt_s_pts2", 0x6db794fb) => Meng,
+        | ("opt_s_pts2", 0x6db794fb)
+        | ("opt_o_pts2", 0xa8859092) => Some(Meng),
         ("opt_m_pts1", 0x2a3e957d)
         | ("opt_m_pts2", 0x729dce79)
         | ("opt_s_pts1", 0xc96688b1)
-        | ("opt_s_pts2", 0x83ab34da) => Steam,
+        | ("opt_s_pts2", 0x83ab34da)
+        | ("opt_o_pts2", 0x11554510) => Some(Steam),
         ("opt_m_pts1", 0xbc828023)
         | ("opt_m_pts2", 0x4dcf60e4)
         | ("opt_s_pts1", 0x97e11206)
-        | ("opt_s_pts2", 0x08f60583) => Japanese,
+        | ("opt_s_pts2", 0x08f60583)
+        | ("opt_o_pts2", 0xd251c0ca) => Some(Japanese),
+        // Sheets without any names are identical across languages.
+        ("opt_o_pts1", 0xec7abf68)
+        | ("opt_v_pts1", 0xba548455)
+        | ("opt_v_pts2", 0x9768a5ad) => None,
         _ => return None,
     };
-    Some((lang, name.ends_with('2'), name.starts_with("opt_s")))
+    Some(Portraits {
+        lang,
+        anonymous: name.starts_with("opt_o") || name.starts_with("opt_v"),
+        second: name.ends_with('2'),
+        short: name.starts_with("opt_s") || name.starts_with("opt_v"),
+    })
 }
 
 impl Language {

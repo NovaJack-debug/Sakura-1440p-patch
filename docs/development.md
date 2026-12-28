@@ -4,6 +4,17 @@
 
 `engine/` 保留经过修改的 Rust 文件和依赖锁文件，目录结构与 RFVP 一致。构建日文版时，脚本在同一份源码上应用 [日文版差异](../patches/ja-jp.patch)。日文版保留独立的读档恢复条件，各版共同维护待写入的剧情和回跳历史。
 
+## 1.32 高清 OP 与设置修复
+
+- 三版共用[高清播放器](../engine/crates/rfvp/src/subsystem/resources/videoplayer/threaded/sakura_hd.rs)，只匹配原脚本中的 `movie/01.wmv` 和 `movie/02.wmv`。Steam 只查找启动器旁的 `OP-1440p60-Steam`，日文和萌译查找 `OP-1440p60`。缺片或高清解码初始化失败时回退到原 WMV。脚本继续使用原始坐标，GPU 保留 2560×1440 的视频纹理。视频经 Windows Media Foundation 解码，沿用原有影片时钟、跳过与停止逻辑。萌译按原片文件名匹配 ASS，官中使用内嵌字幕。
+- [差分安装](../engine/crates/rfvp/src/sakura_op_pack.rs)在启动时逐片处理。已有同名 MP4 时跳过。SKOPD001 包头包含原片长度和目标长度。每块最多 4 MiB，读到原片末尾后从头继续。每块含原始块和目标块的 SHA-256，再跟逐字节差值。两侧校验通过后才将临时文件改名。校验失败只记录警告，原片及存档保持不变。`--check` 会校验已安装的差分文件，不生成 MP4。启动器的 `.launch.log` 记录校验结果，影片目录的 `playback.log` 记录实际播放选择。
+- [角色设置](../engine/crates/rfvp/src/rendering/sakura_option_labels.rs)按已知图集的 2×2 状态分组，右下格统一绘制问号。姓名栏按原边框的两端重建，避免不同语言的字宽留下残影。
+
+- **音乐鉴赏**　[脚本系统调用](../engine/crates/rfvp/src/subsystem/world.rs)中的 `Rand` 返回 0～32767 的整数。随机切歌用曲目总数取余取得候选下标，浮点值会让 `vm_mod` 返回空值，导致选曲循环无法结束。解锁检查、单曲播放和最近五首的排除规则仍由原脚本执行。测试 `music_shuffle_next_returns_an_unlocked_track` 从四份脚本的下一首分支运行到选曲结果写入，最多执行十万条指令，不调用音频播放。
+- **字体选择**　按钮的默认状态保留樱花纹和上下各两像素的白线。下拉列表保留滚轮和可拖动的双箭头滑块。渲染与鼠标命中共用 `is_font_step_button`，按 `opt_parts` 的尺寸和取样区域排除多余的 UP、DOWN 两格及其悬停状态，LOG 翻页按钮不受影响。
+- **快进**　[压缩线程](../engine/crates/rfvp/src/sakura_rewind.rs)最多保留上一个快照的一份原始缓冲区，仍计入 40 MiB 队列预算。超过 10 MiB 的缓冲区不缓存，空闲一秒后释放。块前缀仅用于查找候选，逐字节相同才复用压缩结果。末块可能因文件结束而截短，不作为复用候选。队列溢出时仍同步压缩，保留每句回跳记录。
+- **读档**　[历史读取](../engine/crates/rfvp/src/sakura_rewind_store.rs)与场景恢复并行，恢复完成后再交给 VM。历史块按内容去重，超过 64 块时最多四路读取，共享 32 MiB 限额并逐块校验。历史损坏时仍可读入剧情存档。仅复用原槽、路径和参数相同且像素未被修改的贴图，内嵌图、调色图和文字按原流程恢复。
+
 ## 1.31 菜单和 LOG 交互
 
 - **鉴赏题字**　鉴赏主菜单的题字已合入 `a_top_s1`。校验底图、夜空和题字后，用 `title_bg1_A` 恢复题字下的背景，在原位置合成同版本的高清 `title_logo1`。不匹配时保留原图。
@@ -73,6 +84,8 @@ python .\tools\build.py --edition STEAM
 脚本从 GitHub 获取固定版本的 RFVP 源码，应用当前仓库的修改，然后运行 Cargo。发行 ZIP 写入 `dist/`。Rust 编译时会将本机源码和依赖路径改写为通用路径。要从已有的上游 ZIP 构建，可传入 `--upstream-archive 路径`。支持 GitHub API zipball 和以完整提交号为目录后缀的源码包。
 
 汉化版还使用同一套 LLVM-MinGW 的 `i686-w64-mingw32-gcc` 构建字幕辅助程序。它在播放 OP 时调用用户原汉化安装自带的 32 位 libass 和 ASS 字幕。字幕按影片的播放时间绘制，并与影片一起缩放。[libass](https://github.com/libass/libass)
+
+主补丁构建不需要游戏文件。另行构建可选包时，安装 NumPy 后运行 [build_op.py](../tools/build_op.py)，传入 `--edition Steam` 或 `--edition JP-CN`、`--movie 原片目录` 及 `--hd 高清片目录`。脚本仅接受清单匹配的两组本地 WMV 和 MP4，每组按 01、02 命名。可选包只写出对应版别的两份差分和安装说明。构建后应在独立目录还原两支影片并核对完整 SHA-256。
 
 要在编辑器中查看完整工程，可先展开源码，再从 `build/source-<版别>/` 打开 Cargo 工作区。
 

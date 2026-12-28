@@ -9,6 +9,9 @@ __pycache__/
 *.dat
 *.hcb
 *.ass
+*.mp4
+*.wmv
+*.opdiff
 *.pdb
 /save/
 /rewind/
